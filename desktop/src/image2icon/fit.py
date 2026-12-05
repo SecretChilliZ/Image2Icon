@@ -78,9 +78,7 @@ def fit_arc(pts, max_ratio: float = 50.0, min_sweep: float = 8.0):
     sweep = ang[-1] - ang[0]
     if abs(np.degrees(sweep)) < min_sweep or np.any(np.diff(ang) * np.sign(sweep) < -0.02):
         return None, np.inf  # too flat to be worth an arc, or points do not progress along it
-    seg = Seg("A", p0, p1, r=r, large=int(abs(sweep) > np.pi), sweep=int(sweep > 0))
-    seg.c1 = c  # centre, used for end tangents
-    return seg, float(np.abs(res([h])).max())
+    return Seg("A", p0, p1, r=r, large=int(abs(sweep) > np.pi), sweep=int(sweep > 0)), float(np.abs(res([h])).max())
 
 
 def _seg_tangents(seg: Seg):
@@ -88,9 +86,10 @@ def _seg_tangents(seg: Seg):
     if seg.kind == "L":
         t = _unit(seg.p1 - seg.p0)
         return t, -t
+    c = arc_centre(seg)[0]
     sg = 1 if seg.sweep else -1
     perp = lambda v: _unit(np.array([-v[1], v[0]]))  # direction of increasing angle (y down)
-    return sg * perp(seg.p0 - seg.c1), -sg * perp(seg.p1 - seg.c1)
+    return sg * perp(seg.p0 - c), -sg * perp(seg.p1 - c)
 
 
 _COS_G1 = np.cos(np.radians(4.0))
@@ -154,18 +153,18 @@ def tangent_at(pts, i: int, reach: float = 3.0, cyclic: bool = False):
     return axis if np.dot(axis, pts[idx[-1]] - pts[idx[0]]) >= 0 else -axis
 
 
-def _fit_one(pts, tol, t0, t1):
-    """Simplest primitive for the whole span within tol and matching the given end tangents, else None."""
+def _fit_kind(kind, pts, tol, t0, t1):
+    """A primitive of `kind` for the whole span within tol and matching the given end tangents, else None."""
     if len(pts) < 2:
         return None
-    line = Seg("L", pts[0], pts[-1])
-    if _line_err(pts) <= tol and _g1_ok(line, t0, t1):
-        return line
-    arc, e = fit_arc(pts)
-    if arc is not None and e <= tol and _g1_ok(arc, t0, t1):
-        return arc
+    if kind == "L":
+        line = Seg("L", pts[0], pts[-1])
+        return line if _line_err(pts) <= tol and _g1_ok(line, t0, t1) else None
+    if kind == "A":
+        arc, e = fit_arc(pts)
+        return arc if arc is not None and e <= tol and _g1_ok(arc, t0, t1) else None
     if len(pts) < 4:
-        return line if (t0 is None and t1 is None) else None
+        return None
     k = min(len(pts) - 1, round(2 / STEP))
     ta = t0 if t0 is not None else _unit(pts[k] - pts[0])
     tb = t1 if t1 is not None else _unit(pts[-1 - k] - pts[-1])
@@ -173,44 +172,216 @@ def _fit_one(pts, tol, t0, t1):
     return cub if e <= tol else None
 
 
+SIMPLER_REACH = 0.8  # a simpler primitive wins if it reaches at least this share of the best reach
+
+
 def fit_open(pts, tol: float, t0=None, t1=None) -> list[Seg]:
-    """Fit an open span: from each break take the longest stretch one primitive covers (binary search).
+    """Fit an open span greedily: from each break, find how far a line, an arc and a cubic can each reach
+    (binary search), and take the simplest that reaches at least SIMPLER_REACH of the furthest.
 
     Breaks inside the span share a data tangent, so every interior join is smooth (G1).
     None tangents (corners) leave that end free.
     """
     n, a, ta, segs = len(pts), 0, t0, []
+    end_t = lambda b: t1 if b == n - 1 else -tangent_at(pts, b)
     while a < n - 1:
-        end_t = lambda b: t1 if b == n - 1 else -tangent_at(pts, b)
-        seg = _fit_one(pts[a:], tol, ta, t1)
-        if seg is not None:
-            segs.append(seg)
-            break
-        lo, hi, best = a + 1, n - 1, None
-        while hi - lo > 1:
-            mid = (lo + hi) // 2
-            s = _fit_one(pts[a:mid + 1], tol, ta, end_t(mid))
+        reach = {}
+        for kind in ("L", "A", "C"):
+            s = _fit_kind(kind, pts[a:], tol, ta, t1)
             if s is not None:
-                lo, best = mid, s
-            else:
-                hi = mid
-        if best is None:  # even the shortest stretch failed: force a short cubic
+                reach[kind] = (n - 1, s)
+                continue
+            lo, hi, best = a + 1, n - 1, None
+            while hi - lo > 1:
+                mid = (lo + hi) // 2
+                s = _fit_kind(kind, pts[a:mid + 1], tol, ta, end_t(mid))
+                if s is not None:
+                    lo, best = mid, s
+                else:
+                    hi = mid
+            if best is not None:
+                reach[kind] = (lo, best)
+        if not reach:  # even the shortest stretch failed: force a short piece
             lo = min(a + 2, n - 1)
             best = fit_cubic(pts[a:lo + 1], ta if ta is not None else tangent_at(pts, a), end_t(lo))[0] \
                 if lo - a >= 2 else Seg("L", pts[a], pts[lo])
+        else:
+            far = max(b for b, _ in reach.values()) - a
+            lo, best = next(reach[k] for k in ("L", "A", "C")
+                            if k in reach and reach[k][0] - a >= SIMPLER_REACH * far)
         segs.append(best)
         a, ta = lo, (None if lo == n - 1 else tangent_at(pts, lo))
     return segs
 
 
-def fit_loop(loop: np.ndarray, tol: float = 0.5) -> list[Seg]:
-    """Fit a closed loop: split at corners; a cornerless loop is split into two halves (so circles -> 2 arcs)."""
+def arc_centre(seg: Seg):
+    """Centre and signed sweep angle of an SVG-style arc segment."""
+    d = seg.p1 - seg.p0
+    half = float(np.hypot(*d)) / 2
+    r = max(seg.r, half)
+    h = np.sqrt(max(r * r - half * half, 0.0))
+    nrm = np.array([-d[1], d[0]]) / max(2 * half, 1e-12)
+    for c in ((seg.p0 + seg.p1) / 2 + h * nrm, (seg.p0 + seg.p1) / 2 - h * nrm):
+        a0 = np.arctan2(*(seg.p0 - c)[::-1])
+        a1 = np.arctan2(*(seg.p1 - c)[::-1])
+        delta = (a1 - a0) % (2 * np.pi) if seg.sweep else -((a0 - a1) % (2 * np.pi))
+        if (abs(delta) > np.pi) == bool(seg.large):
+            return c, a0, delta
+    return c, a0, delta
+
+
+def sample(seg: Seg, step: float = 0.1) -> np.ndarray:
+    """Points along a segment every ~`step` px."""
+    if seg.kind == "C":
+        c = np.array([seg.p0, seg.c1, seg.c2, seg.p1])
+        n = max(2, int(sum(np.hypot(*(c[i + 1] - c[i])) for i in range(3)) / step))
+        return _bez(c, np.linspace(0, 1, n))
+    if seg.kind == "A":
+        c, a0, delta = arc_centre(seg)
+        r = max(seg.r, float(np.hypot(*(seg.p1 - seg.p0))) / 2)
+        a = a0 + np.linspace(0, delta, max(2, int(abs(delta) * r / step)))
+        return c + r * np.c_[np.cos(a), np.sin(a)]
+    n = max(2, int(np.hypot(*(seg.p1 - seg.p0)) / step))
+    return seg.p0 + np.linspace(0, 1, n)[:, None] * (seg.p1 - seg.p0)
+
+
+def loop_error(pts: np.ndarray, segs: list[Seg]) -> float:
+    """Max distance from data points to the fitted geometry."""
+    from scipy.spatial import cKDTree
+    return float(cKDTree(np.concatenate([sample(s) for s in segs])).query(pts)[0].max())
+
+
+def _intersect(l1, l2):
+    (p, u), (q, v) = l1, l2
+    den = u[0] * v[1] - u[1] * v[0]
+    if abs(den) < 1e-9:
+        return None
+    t = ((q[0] - p[0]) * v[1] - (q[1] - p[1]) * v[0]) / den
+    return p + t * u
+
+
+def _project(line, x):
+    p, u = line
+    return p + np.dot(x - p, u) * u
+
+
+def _fillet(l_in, l_out, r):
+    """Arc of radius r tangent to the incoming and outgoing lines (directions = travel), or None."""
+    corner = _intersect(l_in, l_out)
+    if corner is None:
+        return None
+    u, v = l_in[1], l_out[1]
+    theta = np.arccos(np.clip(np.dot(-u, v), -1, 1))  # interior angle
+    if theta < np.radians(5) or theta > np.radians(175):
+        return None
+    d = r / np.tan(theta / 2)
+    return Seg("A", corner - u * d, corner + v * d, r=r, large=0, sweep=int(u[0] * v[1] - u[1] * v[0] > 0))
+
+
+def _cluster_radii(segs, rel: float = 0.03, abs_px: float = 0.5):
+    arcs = sorted((s.r, i) for i, s in enumerate(segs) if s.kind == "A")
+    groups, cur = [], []
+    for r, i in arcs:
+        if cur and r - cur[-1][0] > max(abs_px, rel * r):
+            groups.append(cur)
+            cur = []
+        cur.append((r, i))
+    if cur:
+        groups.append(cur)
+    radius = {}
+    for g in groups:
+        for _, i in g:
+            radius[i] = float(np.mean([r for r, _ in g]))
+    return radius
+
+
+def regularise(segs: list[Seg], tol: float) -> list[Seg]:
+    """Snap lines to 0/45/90 degrees where they stay within tol, rebuild joins exactly: line-line corners at
+    intersections, line-arc-line as true fillets (clustered radii), other joins projected onto snapped lines
+    with cubic handles kept along the line."""
+    n = len(segs)
+    if n < 2:
+        return segs
+    lines = {}
+    for i, s in enumerate(segs):
+        if s.kind != "L":
+            continue
+        length = float(np.hypot(*(s.p1 - s.p0)))
+        if length < 1e-6:
+            continue
+        d = _unit(s.p1 - s.p0)
+        ang = np.degrees(np.arctan2(d[1], d[0]))
+        snap = round(ang / 45) * 45
+        if length / 2 * abs(np.sin(np.radians(ang - snap))) <= tol / 2:
+            d = np.round(np.array([np.cos(np.radians(snap)), np.sin(np.radians(snap))]), 12)
+        lines[i] = ((s.p0 + s.p1) / 2, d)
+    radius = _cluster_radii(segs)
+    joints = [s.p0.copy() for s in segs]  # joint k = start of seg k = end of seg k-1
+    fixed = set()
+    for k in range(n):
+        if (k - 1) % n in lines and k in lines:
+            p = _intersect(lines[(k - 1) % n], lines[k])
+            if p is not None:
+                joints[k] = p
+                fixed.add(k)
+    fillets = {}
+    for i, s in enumerate(segs):
+        a, b = (i - 1) % n, (i + 1) % n
+        if s.kind == "A" and a in lines and b in lines and a != b:
+            f = _fillet(lines[a], lines[b], radius[i])
+            if f is not None:
+                fillets[i] = f
+                joints[i], joints[b] = f.p0, f.p1
+                fixed.update((i, b))
+    for k in range(n):
+        if k in fixed:
+            continue
+        prev = (k - 1) % n
+        if prev in lines or k in lines:
+            joints[k] = _project(lines[prev] if prev in lines else lines[k], joints[k])
+    out = []
+    for i, s in enumerate(segs):
+        p0, p1 = joints[i], joints[(i + 1) % n]
+        if i in fillets:
+            out.append(fillets[i])
+        elif s.kind == "L":
+            out.append(Seg("L", p0, p1))
+        elif s.kind == "A":
+            out.append(Seg("A", p0, p1, r=max(radius[i], float(np.hypot(*(p1 - p0))) / 2), large=s.large,
+                           sweep=s.sweep))
+        else:
+            h0, h1 = float(np.hypot(*(s.c1 - s.p0))), float(np.hypot(*(s.c2 - s.p1)))
+            c1 = p0 + (lines[(i - 1) % n][1] * h0 if (i - 1) % n in lines else s.c1 - s.p0)
+            c2 = p1 + (-lines[(i + 1) % n][1] * h1 if (i + 1) % n in lines else s.c2 - s.p1)
+            out.append(Seg("C", p0, p1, c1=c1, c2=c2))
+    return out
+
+
+def fit_loop(loop: np.ndarray, tol: float = 0.5, rec=None) -> list[Seg]:
+    """Fit a closed loop: split at corners; a cornerless loop is split into two halves (so circles -> 2 arcs).
+    Then regularise; if that drifts more than 1.5 tol from the data, keep the plain fit (logged)."""
     pts = resample(loop)
+    segs = _fit_loop_raw(pts, tol)
+    reg = regularise(segs, tol)
+    err = loop_error(pts, reg)
+    if err <= 1.5 * tol:
+        return reg
+    if rec is not None:
+        rec.note("fit", "regularisation reverted for a loop", error_px=round(err, 3), limit_px=1.5 * tol)
+    return segs
+
+
+def _fit_loop_raw(pts: np.ndarray, tol: float) -> list[Seg]:
     n = len(pts)
     cs = corners(pts)
     smooth = not cs
-    if smooth:
-        cs = [0, n // 2]
+    if smooth:  # split at the two straightest, roughly opposite points (never inside a tight curve)
+        bend = turning(pts, max(1, round(4 / STEP)))
+        i0 = int(np.argmin(bend))
+        far = (np.arange(n) - i0) % n
+        cand = np.where((far >= n // 3) & (far <= 2 * n // 3))[0]
+        i1 = int(cand[np.argmin(bend[cand])])
+        cs = sorted([i0, i1])
     segs: list[Seg] = []
     for a, b in zip(cs, cs[1:] + [cs[0] + n]):
         span = pts[np.arange(a, b + 1) % n]
@@ -218,4 +389,21 @@ def fit_loop(loop: np.ndarray, tol: float = 0.5) -> list[Seg]:
             segs += fit_open(span, tol, tangent_at(pts, a, cyclic=True), -tangent_at(pts, b % n, cyclic=True))
         else:
             segs += fit_open(span, tol)
-    return segs
+    return _merge_lines(segs, tol)
+
+
+def _merge_lines(segs: list[Seg], tol: float) -> list[Seg]:
+    """Join consecutive lines that continue each other (within tol of the combined chord)."""
+    out: list[Seg] = []
+    for s in segs:
+        if out and s.kind == "L" and out[-1].kind == "L":
+            a, b = out[-1].p0, s.p1
+            if _line_err(np.array([a, out[-1].p1, b])) <= tol / 2:
+                out[-1] = Seg("L", a, b)
+                continue
+        out.append(s)
+    if len(out) > 2 and out[0].kind == "L" and out[-1].kind == "L" and \
+            _line_err(np.array([out[-1].p0, out[0].p0, out[0].p1])) <= tol / 2:
+        out[0] = Seg("L", out[-1].p0, out[0].p1)
+        out.pop()
+    return out
