@@ -7,30 +7,41 @@ whether that place is good enough, and hands back an icon set with its reasons w
 
 ## Why this exists
 
-Honest answer: far more evenings and far more compute have gone into this than anyone needs to put into making
-icons. As a utility, the sums do not add up. As a passion project they do.
+Honest answer: far more evenings and far more compute have gone into this concept than anyone needs to put into making
+icons. I have desiiged it as a skill, a mini-project but now im commiting a real program. 
 
-The itch is simple to state and stubborn to scratch: can plain geometry and measurement make the choices a
-designer makes by eye? Where does the subject sit? What may a title cover? When is it better to drop the title
-and let the art speak? Every one of those became a calculator, and the calculators now disagree in interesting
-ways.
+The itch is simple to state and stubborn to scratch: 
+
+Can plain geometry and measurement make the choices a designer makes by eye? 
+Where does the subject sit? 
+What may a title cover? 
+When is it better to drop the title and let the art speak? 
+
+Every one of those became a calculator, and the calculators now disagree in interesting ways.
 
 There is no AI inside the core. No model draws, guesses or hallucinates a pixel. An AI agent can drive it from
-outside, which turns out to be a pleasant way to use it.
+outside, which turns out to be a pleasant way to use it; It smoothens the unsmoothe state this icon workflow currently exists in.
 
 ## What it does today
 
 - **Full-bleed art to icons:** splits framed panels, crops square on the subject, and writes sizes from 1024 to
-  16 px, each with its own gamma-correct resize and halo-free sharpening, plus `.ico` and `.svg`.
+  16 px, each with its own gamma-correct resize and halo-free sharpening, plus `.ico` and `.svg` output.
+  
 - **Titles:** keys a logo off a chroma screen, places it centred (within 1%) where it hides the least subject
-  and detail, and judges the result. If the whole title fails, it tries the title's own lines, without breaking
-  up lines that look like one phrase.
-- **Flat graphics to SVG:** sub-pixel contours, then lines, arcs, symmetry and a small gradient budget, scored
-  against the source with an rsvg-based harness.
-- **A paper trail:** every decision and its reason goes to `record.json`, and a contact sheet marks compromises
-  in red and recommendations in green.
+  and detail, and judges the result, and adjusts accordingly on true placement and fixture.
 
-In the SVG icons the painted art is embedded as a raster and the title is true vector.
+- If the whole title fails, it tries the title's own lines, without compromising or mangling the name itself.
+  
+- **Flat graphics to SVG:** sub-pixel contours (the coolest detail developed so far, yet noone will notice), then lines, arcs, symmetry and a small gradient budget, scored
+  against the source with an rsvg-based harness.
+
+- Essentially it moves forward as gracefully as possible with math.
+  
+- **A paper trail:** every decision and its reason goes to `record.json`, and a contact sheet marks compromises in red and recommendations in green.
+
+- Thresholds and pass/fail gating allows objective suggestion and self critique.
+
+- In the SVG icons the painted art is embedded as a raster for feasible scaling and the title is true vector for sharp readability (If a title composition was done)
 
 ## Try it
 
