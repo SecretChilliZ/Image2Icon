@@ -151,3 +151,16 @@ def score(svg: bytes | str, ref: np.ndarray) -> dict:
     }
     res.update(structure(data))
     return res
+
+
+def composite_error(svg: bytes | str, src_rgb: np.ndarray, bg: np.ndarray) -> dict:
+    """For inputs without real alpha: render, composite over the modelled background (sRGB, as the source was
+    anti-aliased) and compare with the source pixels everywhere. Not self-referential: a wrongly removed or
+    kept region shows up here."""
+    h, w = src_rgb.shape[:2]
+    out = render(svg, w, h).astype(float) / 255
+    a = out[..., 3:]
+    comp = out[..., :3] * a + bg * (1 - a)
+    de = np.linalg.norm(srgb_to_oklab(comp.reshape(-1, 3)) - srgb_to_oklab(src_rgb.reshape(-1, 3) / 255), axis=1)
+    return {"src_de_mean": round(float(de.mean()), 4), "src_de_p95": round(float(np.percentile(de, 95)), 4),
+            "src_de_p99": round(float(np.percentile(de, 99)), 4)}
