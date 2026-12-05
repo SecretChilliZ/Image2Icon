@@ -57,7 +57,7 @@ def bleed_colors(arr: np.ndarray) -> np.ndarray:
     return arr[..., :3][idx[0], idx[1]].astype(float)
 
 
-def _fit_gradient(rgb, mask, uid, size):
+def _fit_gradient(rgb, mask, uid, size, flat=False):
     """Fit a multi-stop linear gradient to the pixels in `mask`. Returns (def, rms) or None."""
     ys, xs = np.nonzero(mask)
     if len(xs) < 50:
@@ -97,7 +97,7 @@ def _fit_gradient(rgb, mask, uid, size):
     x2, y2 = cx + (hi - tc) * d[0], cy + (hi - tc) * d[1]
     st = "".join(f'<stop offset="{o:.3f}" stop-color="{_hex(c)}"/>' for o, c in zip(stops, cols))
     gdef = (f'<linearGradient id="{uid}" gradientUnits="userSpaceOnUse" '
-            f'gradientTransform="translate(0 {size * 10}) scale(10 -10)" x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}">{st}</linearGradient>')
+            f'{"" if flat else f"gradientTransform=" + chr(34) + f"translate(0 {size * 10}) scale(10 -10)" + chr(34) + " "}x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}">{st}</linearGradient>')
     return gdef, rms
 
 
@@ -132,6 +132,11 @@ def trace_colour(img: Image.Image, size: int, uid: str, max_colors: int = 10) ->
     g = _fit_gradient(rgb, core, f"{uid}g", size)
     if g and g[1] < 14:
         return g[0], sil_path.replace("<path", f'<path fill="url(#{uid}g)"', 1)
+
+    soft = _fit_soft_field(rgb, core, sil, size, uid)
+    if soft:
+        defs, body = soft
+        return defs + f'<clipPath id="{uid}c">{sil_path}</clipPath>', f'<g clip-path="url(#{uid}c)">{body}</g>'
 
     # Multi-colour art: merge near colours, then stack layers (big areas first), each filled with its own gradient.
     labels, pal = _quantise(rgb, core, max_colors)
@@ -195,3 +200,84 @@ def _nearest_labels(labels: np.ndarray) -> np.ndarray:
         return labels
     idx = ndimage.distance_transform_edt(missing, return_distances=False, return_indices=True)
     return labels[idx[0], idx[1]]
+
+
+PROXY = 192
+BLOBS = 48
+
+
+def _edge_fraction(rgb, core):
+    g = np.hypot(*[ndimage.sobel(ndimage.gaussian_filter(rgb[..., k], 1.0), a) for k in range(3) for a in (0, 1)][:2])
+    lum = ndimage.gaussian_filter(rgb @ np.array([0.3, 0.59, 0.11]), 1.0)
+    g = np.hypot(ndimage.sobel(lum, 0), ndimage.sobel(lum, 1)) / 8.0
+    return float((g[core] > 12).mean())
+
+
+def _fit_soft_field(rgb, core, sil, size, uid):
+    """Smooth multi-hue art -> base linear gradient + soft radial blobs. None if the art has hard internal edges."""
+    k = PROXY / size
+    small = lambda a: ndimage.zoom(a, (k, k) + (1,) * (a.ndim - 2), order=1)
+    prgb = small(rgb)
+    pcore = small(core.astype(float)) > 0.5
+    if pcore.sum() < 200 or _edge_fraction(prgb, pcore) > 0.006:
+        return None
+    ys, xs = np.mgrid[0:PROXY, 0:PROXY].astype(float)
+    n = size / PROXY
+    defs, body = [], []
+    lin = None  # flat median base; blobs carry all hue variation
+    if lin:
+        defs.append(lin[0])
+        body.append(f'<rect width="{size}" height="{size}" fill="url(#{uid}b)"/>')
+        cur = _render_linear(lin[0], xs * n, ys * n, size)
+    else:
+        mean = np.median(prgb[pcore], axis=0)
+        body.append(f'<rect width="{size}" height="{size}" fill="{_hex(mean)}"/>')
+        cur = np.broadcast_to(mean, prgb.shape).copy()
+    sigmas = [0.03, 0.05, 0.08, 0.12, 0.18, 0.27, 0.4, 0.6]
+    for b in range(BLOBS):
+        err = ((prgb - cur) ** 2).sum(-1) * pcore
+        sm = ndimage.gaussian_filter(err, 4)
+        if err[pcore].mean() ** 0.5 < 1.5 or sm.max() < 0.3:
+            break
+        peaks = np.argwhere((sm == ndimage.maximum_filter(sm, 15)) & (sm > sm.max() * 0.25))
+        peaks = peaks[np.argsort(-sm[peaks[:, 0], peaks[:, 1]])][:6]
+        best = None
+        for cy, cx in peaks:
+            for sg in sigmas:
+                sig = sg * PROXY
+                d2 = (xs - cx) ** 2 + (ys - cy) ** 2
+                w = np.exp(-d2 / (2 * sig * sig)) * (d2 < 9 * sig * sig) * pcore
+                den = (w * w).sum()
+                if den < 1:
+                    continue
+                col = (w[..., None] * (prgb - cur * (1 - w[..., None]))).sum((0, 1)) / den
+                col = np.clip(col, 0, 255)
+                new = cur * (1 - w[..., None]) + col * w[..., None]
+                e = (((prgb - new) ** 2).sum(-1) * pcore).sum()
+                if best is None or e < best[0]:
+                    best = (e, sig, col, new, cy, cx)
+        if best is None or best[0] >= err.sum() * 0.9995:
+            break
+        _, sig, col, cur, cy, cx = best
+        stops = "".join(
+            f'<stop offset="{t:.2f}" stop-color="{_hex(col)}" stop-opacity="{(np.exp(-(t * 3) ** 2 / 2) if t < 1 else 0):.3f}"/>'
+            for t in (0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1.0)
+        )
+        defs.append(f'<radialGradient id="{uid}r{b}" gradientUnits="userSpaceOnUse" cx="{cx * n:.1f}" cy="{cy * n:.1f}" r="{3 * sig * n:.1f}">{stops}</radialGradient>')
+        body.append(f'<rect width="{size}" height="{size}" fill="url(#{uid}r{b})"/>')
+    globals()["_DBG"] = cur.copy()
+    final = float((((prgb - cur) ** 2).sum(-1) * pcore).sum() / pcore.sum()) ** 0.5
+    if final > 10:
+        return None
+    return "".join(defs), "".join(body)
+
+
+def _render_linear(gdef, xs, ys, P):
+    m = re.search(r'x1="([^"]+)" y1="([^"]+)" x2="([^"]+)" y2="([^"]+)"', gdef)
+    x1, y1, x2, y2 = (float(v) for v in m.groups())
+    stops = [(float(o), c) for o, c in re.findall(r'offset="([^"]+)" stop-color="#([0-9a-f]{6})"', gdef)]
+    d = np.array([x2 - x1, y2 - y1])
+    t = np.clip(((xs - x1) * d[0] + (ys - y1) * d[1]) / (d @ d), 0, 1)
+    offs = [o for o, _ in stops]
+    cols = np.array([[int(c[i:i + 2], 16) for i in (0, 2, 4)] for _, c in stops], float)
+    return np.stack([np.interp(t, offs, cols[:, k]) for k in range(3)], axis=-1)
