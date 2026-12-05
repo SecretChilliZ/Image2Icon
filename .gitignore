@@ -7,3 +7,6 @@ local.properties
 app/src/main/assets/template_iconpack.apk
 app/src/main/assets/pack_signing_key.pk8
 app/src/main/assets/pack_signing_cert.der
+__pycache__/
+*.egg-info/
+.pytest_cache/
