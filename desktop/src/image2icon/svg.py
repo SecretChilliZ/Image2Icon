@@ -1,6 +1,8 @@
 """SVG writing: path data from fitted segments, and the document wrapper."""
 from __future__ import annotations
 
+import numpy as np
+
 from .types import Seg
 
 
@@ -20,7 +22,13 @@ def path_d(loops: list[list[Seg]]) -> str:
                 if k < len(segs) - 1:  # the closing line is drawn by Z
                     out.append(f"L{x} {y}")
             elif s.kind == "A":
-                out.append(f"A{fmt(s.r)} {fmt(s.r)} 0 {s.large} {s.sweep} {x} {y}")
+                half = float(np.hypot(*(s.p1 - s.p0))) / 2
+                r = s.r
+                if np.sqrt(max(r * r - half * half, 0)) < 0.5:
+                    # Near-semicircle: rounding r would move the bulge by up to ~sqrt(r * 0.01) px. Write r just
+                    # under the half chord; renderers scale it up to exactly half (SVG arc out-of-range rule).
+                    r = half - 0.01
+                out.append(f"A{fmt(r)} {fmt(r)} 0 {s.large} {s.sweep} {x} {y}")
             else:
                 out.append(f"C{fmt(s.c1[0])} {fmt(s.c1[1])} {fmt(s.c2[0])} {fmt(s.c2[1])} {x} {y}")
         out.append("Z")

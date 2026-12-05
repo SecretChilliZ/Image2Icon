@@ -184,6 +184,7 @@ def fit_open(pts, tol: float, t0=None, t1=None) -> list[Seg]:
     """
     n, a, ta, segs = len(pts), 0, t0, []
     end_t = lambda b: t1 if b == n - 1 else -tangent_at(pts, b)
+    data_end_t = lambda b: end_t(b) if end_t(b) is not None else -tangent_at(pts, b)  # free end: data tangent
     while a < n - 1:
         reach = {}
         for kind in ("L", "A", "C"):
@@ -203,7 +204,7 @@ def fit_open(pts, tol: float, t0=None, t1=None) -> list[Seg]:
                 reach[kind] = (lo, best)
         if not reach:  # even the shortest stretch failed: force a short piece
             lo = min(a + 2, n - 1)
-            best = fit_cubic(pts[a:lo + 1], ta if ta is not None else tangent_at(pts, a), end_t(lo))[0] \
+            best = fit_cubic(pts[a:lo + 1], ta if ta is not None else tangent_at(pts, a), data_end_t(lo))[0] \
                 if lo - a >= 2 else Seg("L", pts[a], pts[lo])
         else:
             far = max(b for b, _ in reach.values()) - a
@@ -321,7 +322,7 @@ def regularise(segs: list[Seg], tol: float) -> list[Seg]:
     for k in range(n):
         if (k - 1) % n in lines and k in lines:
             p = _intersect(lines[(k - 1) % n], lines[k])
-            if p is not None:
+            if p is not None and np.hypot(*(p - joints[k])) <= 2 * tol:
                 joints[k] = p
                 fixed.add(k)
     fillets = {}
@@ -329,7 +330,7 @@ def regularise(segs: list[Seg], tol: float) -> list[Seg]:
         a, b = (i - 1) % n, (i + 1) % n
         if s.kind == "A" and a in lines and b in lines and a != b:
             f = _fillet(lines[a], lines[b], radius[i])
-            if f is not None:
+            if f is not None and np.hypot(*(f.p0 - s.p0)) <= 2 * tol and np.hypot(*(f.p1 - s.p1)) <= 2 * tol:
                 fillets[i] = f
                 joints[i], joints[b] = f.p0, f.p1
                 fixed.update((i, b))
@@ -389,10 +390,10 @@ def _fit_loop_raw(pts: np.ndarray, tol: float) -> list[Seg]:
             segs += fit_open(span, tol, tangent_at(pts, a, cyclic=True), -tangent_at(pts, b % n, cyclic=True))
         else:
             segs += fit_open(span, tol)
-    return _merge_lines(segs, tol)
+    return merge_lines(segs, tol)
 
 
-def _merge_lines(segs: list[Seg], tol: float) -> list[Seg]:
+def merge_lines(segs: list[Seg], tol: float, closed: bool = True) -> list[Seg]:
     """Join consecutive lines that continue each other (within tol of the combined chord)."""
     out: list[Seg] = []
     for s in segs:
@@ -402,7 +403,7 @@ def _merge_lines(segs: list[Seg], tol: float) -> list[Seg]:
                 out[-1] = Seg("L", a, b)
                 continue
         out.append(s)
-    if len(out) > 2 and out[0].kind == "L" and out[-1].kind == "L" and \
+    if closed and len(out) > 2 and out[0].kind == "L" and out[-1].kind == "L" and \
             _line_err(np.array([out[-1].p0, out[0].p0, out[0].p1])) <= tol / 2:
         out[0] = Seg("L", out[-1].p0, out[0].p1)
         out.pop()
