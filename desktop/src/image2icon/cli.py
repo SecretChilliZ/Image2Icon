@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from . import compose, contour, harness, paint, segment, svg, symmetry
+from . import compose, contour, harness, paint, segment, svg, symmetry, title as titles
 from .types import Record
 
 
@@ -97,7 +97,8 @@ def _icon(args) -> int:
     if title is not None:
         Image.fromarray(np.round(title * 255).astype(np.uint8), "RGBA").save(out / "title.png")
         rec.note("title", f"titled sizes >= {args.title_min_size}px; smaller sizes stay plain (letters too small)")
-    rows = []
+        title = titles.centre_on_letters(title)  # transparent padding only: the shadow's offset must not shift it
+    cands, rows = None, []
     for path in args.images:
         rgb = _load(path)[..., :3] / 255
         boxes = compose.art_boxes(rgb, rec)
@@ -110,19 +111,40 @@ def _icon(args) -> int:
             art = compose.square(rgb[y0:y1, x0:x1], rec)
             m = min(compose.SIZES[0], art.shape[0])
             art = np.asarray(compose.to_png(art, m)) / 255
-            variants, marks = {"plain": art}, {}
+            variants, marks, rc = {"plain": art}, {}, None
             if title is not None:
                 variants["titled"], verdict = compose.place(art, title, rec, args.title_pos)
                 if not verdict["appropriate"]:
-                    marks = {"titled": "compromise", "plain": "recommended"}
-                    print(f"{name} titled: best compromise made, but not appropriate: " + "; ".join(verdict["why"])
-                          + f". Recommended: {name}_plain (no title).", file=sys.stderr)
+                    print(f"{name} titled: best compromise made, but not appropriate: " + "; ".join(verdict["why"]),
+                          file=sys.stderr)
+                    if args.title_pos == "auto":  # recomposition only when the lockup fails and placement is free
+                        cands = titles.candidates(title, rec) if cands is None else cands
+                        rc = titles.recompose(art, cands, rec, budget=verdict["hidden"]) if cands else None
+                    if rc is not None:
+                        variants["recomposed"] = rc["out"]
+                    if rc is not None and rc["verdict"]["appropriate"]:
+                        marks = {"titled": "compromise", "recomposed": "recommended"}
+                        print(f"{name} recomposed: {rc['label']}: letters {rc['verdict']['scale'] / verdict['width']:.1f}x "
+                              f"the size of the intact title's compromise, hiding {rc['verdict']['hidden']:.1%} of the "
+                              f"image (compromise: {verdict['hidden']:.1%})" + "".join(f"; note: {x}" for x in rc["notes"])
+                              + f". Recommended: {name}_recomposed"
+                              + (f" (also passing: {'; '.join(rc['alternatives'])})" if rc["alternatives"] else ""),
+                              file=sys.stderr)
+                    else:
+                        marks = {"titled": "compromise", "recomposed": "compromise", "plain": "recommended"}
+                        print(f"{name}: no title placement is appropriate. Recommended: {name}_plain (no title)",
+                              file=sys.stderr)
             for v, img in variants.items():
                 ims = []
                 for size in compose.SIZES:
-                    if size > m or (v == "titled" and size < args.title_min_size):
+                    if size > m or (v != "plain" and size < args.title_min_size):
                         continue
-                    im = compose.to_png(img, size)
+                    if v == "recomposed" and size < 256:  # recomposed parts get simplified for small sizes
+                        small = np.asarray(compose.to_png(art, size)) / 255
+                        img_s = titles.apply_parts(small, rc, simple=True)
+                        im = compose.to_png(img_s, size)
+                    else:
+                        im = compose.to_png(img, size)
                     im.save(out / f"{name}_{v}_{size}.png")
                     ims.append(im)
                 rows.append((f"{name} {v}", [im for im in ims if im.width <= 256], marks.get(v)))

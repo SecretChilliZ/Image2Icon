@@ -137,8 +137,24 @@ MIN_CONTRAST = 0.08  # mean Oklab lightness difference between the title and the
 MAX_OFFSET = 0.01  # horizontal centring tolerance (share of the side): icons are symmetric; beyond 1% it shows
 
 
+def apply(art: np.ndarray, title: np.ndarray, width: float, y: float) -> tuple[np.ndarray, float]:
+    """(art with the title composited, centred, at `width` of the side and top at `y` of the side; mean Oklab
+    lightness contrast between the title's opaque pixels and the art under them)."""
+    s = art.shape[0]
+    tw = round(s * width)
+    th = round(tw * title.shape[0] / title.shape[1])
+    x, y = (s - tw) // 2, min(round(y * s), s - th)
+    t = _resize_rgba(title, tw, th)
+    out = art.copy()
+    under = out[y:y + th, x:x + tw].copy()
+    out[y:y + th, x:x + tw] = t[..., :3] * t[..., 3:] + under * (1 - t[..., 3:])
+    solid = t[..., 3] > 0.5
+    return out, float(np.abs(srgb_to_oklab(t[..., :3])[..., 0] - srgb_to_oklab(under)[..., 0])[solid].mean())
+
+
 def place(art: np.ndarray, title: np.ndarray, rec: Record, pos: str = "auto", margin: float = 0.04,
-          n: int = 128) -> tuple[np.ndarray, dict]:
+          n: int = 128, widths: tuple = WIDTHS, min_width: float = MIN_WIDTH,
+          maps: tuple | None = None, max_hidden: float | None = None) -> tuple[np.ndarray, dict]:
     """Composite the title over square art at a computed scale and position; return (composite, verdict).
     Selection and verdict use the same criteria. For each width (largest first), FFT correlation of the title's
     alpha with the focus and detail maps gives their density under the title at every position (1.0 = as
@@ -146,12 +162,18 @@ def place(art: np.ndarray, title: np.ndarray, rec: Record, pos: str = "auto", ma
     for coverage. A position passes if both densities are within their limits; the largest width with a passing
     position wins, at its least dense position. If none passes, the least dense centred candidate (from
     MIN_WIDTH up, if any) is still composited, and the verdict says why it is not appropriate, noting when an
-    off-centre position would have avoided the subject. `pos` top/bottom keeps the title in that half."""
+    off-centre position would have avoided the subject. `pos` top/bottom keeps the title in that half. The
+    verdict carries the placement (width, at) so it can be re-applied at other sizes. `maps` reuses a cost_map
+    computed by the caller when placing many titles on one art. `hidden` is absolute occlusion: the share of the
+    image's focus and detail behind the title; `max_hidden` limits it (a recomposition must not hide more than
+    the intact title did)."""
     s = art.shape[0]
-    focus, detail = cost_map(art, n)
+    focus, detail = maps if maps is not None else cost_map(art, n)
+    full, title = title, (title if title.shape[1] <= 4 * n else  # the search only needs a small copy
+                          _resize_rgba(title, 4 * n, max(1, round(4 * n * title.shape[0] / title.shape[1]))))
     m = round(margin * n)
     trials = []
-    for wf in WIDTHS:
+    for wf in widths:
         tw = round(n * wf)
         th = round(tw * title.shape[0] / title.shape[1])
         if th > n - 2 * m:
@@ -160,6 +182,7 @@ def place(art: np.ndarray, title: np.ndarray, rec: Record, pos: str = "auto", ma
         area = alpha.sum() / n ** 2  # what a uniform map would put under the title
         dens = {k: signal.fftconvolve(mp, alpha[::-1, ::-1], "valid") / area  # [y, x] = top-left corner
                 for k, mp in (("focus", focus), ("detail", detail))}
+        hidden = 0.5 * (dens["focus"] + dens["detail"]) * area
         ys, xs = np.mgrid[0:dens["focus"].shape[0], 0:dens["focus"].shape[1]]
         allowed = (ys >= m) & (ys <= n - th - m) & (xs >= m) & (xs <= n - tw - m)
         if pos == "top":
@@ -169,7 +192,9 @@ def place(art: np.ndarray, title: np.ndarray, rec: Record, pos: str = "auto", ma
         if not allowed.any():
             continue
         offset = np.abs(xs + tw / 2 - n / 2) / n
-        clear = (dens["focus"] <= FOCUS_LIMIT) & (dens["detail"] <= DETAIL_LIMIT) & (wf >= MIN_WIDTH)
+        clear = (dens["focus"] <= FOCUS_LIMIT) & (dens["detail"] <= DETAIL_LIMIT) & (wf >= min_width - 1e-9)
+        if max_hidden is not None:
+            clear &= hidden <= max_hidden
         off_ok = allowed & clear & (offset > MAX_OFFSET)  # would pass, but only off-centre
         allowed &= offset <= MAX_OFFSET + 0.5 / n  # centred, to the map's pixel
         if not allowed.any():
@@ -181,20 +206,15 @@ def place(art: np.ndarray, title: np.ndarray, rec: Record, pos: str = "auto", ma
         trials.append({"width": wf, "pass": bool(ok.any()), "score": round(float(score[y, x]), 3),
                        "off_centre_alternative": None if alt is None else round(alt, 3),
                        "focus": round(float(dens["focus"][y, x]), 3), "detail": round(float(dens["detail"][y, x]), 3),
-                       "offset": round(float(offset[y, x]), 3), "at": [round(float(x) / n, 3), round(float(y) / n, 3)]})
+                       "hidden": round(float(hidden[y, x]), 4), "offset": round(float(offset[y, x]), 3),
+                       "at": [round(float(x) / n, 3), round(float(y) / n, 3)]})
     passing = [t for t in trials if t["pass"]]
-    legible = [t for t in trials if t["width"] >= MIN_WIDTH] or trials
+    legible = [t for t in trials if t["width"] >= min_width - 1e-9] or trials
     best = passing[0] if passing else min(legible, key=lambda t: t["score"])
     tw = round(s * best["width"])
-    th = round(tw * title.shape[0] / title.shape[1])
-    x, y = (s - tw) // 2, min(round(best["at"][1] * s), s - th)  # candidates are centred: snap exactly
-    best["at"][0], best["offset"] = round(x / s, 3), round(abs(x + tw / 2 - s / 2) / s, 3)
-    t = _resize_rgba(title, tw, th)
-    out = art.copy()
-    under = out[y:y + th, x:x + tw].copy()
-    out[y:y + th, x:x + tw] = t[..., :3] * t[..., 3:] + under * (1 - t[..., 3:])
-    solid = t[..., 3] > 0.5  # contrast needs the composite itself, so it is judged here, not in selection
-    contrast = float(np.abs(srgb_to_oklab(t[..., :3])[..., 0] - srgb_to_oklab(under)[..., 0])[solid].mean())
+    best["at"][0] = round(((s - tw) // 2) / s, 3)  # candidates are centred: apply snaps exactly
+    best["offset"] = round(abs((s - tw) // 2 + tw / 2 - s / 2) / s, 3)
+    out, contrast = apply(art, full, best["width"], best["at"][1])  # contrast needs the composite itself
     why = []
     if best["focus"] > FOCUS_LIMIT:
         why.append(f"covers the subject: focus under the title is {best['focus']:.2f}x the image average "
@@ -202,8 +222,10 @@ def place(art: np.ndarray, title: np.ndarray, rec: Record, pos: str = "auto", ma
     if best["detail"] > DETAIL_LIMIT:
         why.append(f"busy backdrop: detail under the title is {best['detail']:.2f}x the image average "
                    f"(limit {DETAIL_LIMIT:.1f}x)")
-    if best["width"] < MIN_WIDTH:
-        why.append(f"only fits at {best['width']:.0%} width (minimum {MIN_WIDTH:.0%}): too small to read")
+    if best["width"] < min_width - 1e-9:
+        why.append(f"only fits at {best['width']:.0%} width (minimum {min_width:.0%}): too small to read")
+    if max_hidden is not None and best["hidden"] > max_hidden:
+        why.append(f"hides {best['hidden']:.1%} of the image's focus and detail (limit {max_hidden:.1%})")
     alts = [t for t in trials if t["off_centre_alternative"] is not None]
     if why and alts:
         a = alts[0]
@@ -211,8 +233,10 @@ def place(art: np.ndarray, title: np.ndarray, rec: Record, pos: str = "auto", ma
                    f"would clear the subject, but breaks symmetry (limit {MAX_OFFSET:.0%})")
     if contrast < MIN_CONTRAST:
         why.append(f"lightness contrast {contrast:.2f} (minimum {MIN_CONTRAST}): title blends into the art")
-    verdict = {"appropriate": not why, "why": why, "recommend": "titled" if not why else "plain", "focus_covered": best["focus"], "detail_covered": best["detail"],
-               "contrast": round(contrast, 3), "offset": best["offset"]}
+    verdict = {"appropriate": not why, "why": why, "recommend": "titled" if not why else "plain",
+               "width": best["width"], "at": best["at"], "score": best["score"], "hidden": best["hidden"],
+               "focus_covered": best["focus"],
+               "detail_covered": best["detail"], "contrast": round(contrast, 3), "offset": best["offset"]}
     rec.note("title", f"placed at {best['width']:.0%} width, top-left {best['at']}" + ("" if not why else
              ": not appropriate"), mode=pos, width=best["width"], at=best["at"], verdict=verdict, trials=trials)
     return out, verdict
