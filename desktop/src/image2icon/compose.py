@@ -61,6 +61,11 @@ def art_boxes(rgb: np.ndarray, rec: Record) -> list[tuple[int, int, int, int]] |
     return boxes
 
 
+def _centre_prior(n: int, sigma: float = 0.3) -> np.ndarray:
+    yy, xx = np.mgrid[0:n, 0:n] / n - 0.5
+    return np.exp(-(xx ** 2 + yy ** 2) / (2 * sigma ** 2))
+
+
 def saliency(rgb: np.ndarray, n: int = 128) -> np.ndarray:
     """Where the subject probably is, as a map summing to 1 at n x n: spectral residual of Oklab L (Hou and
     Zhang 2007, no learned model) times a centre prior."""
@@ -68,17 +73,17 @@ def saliency(rgb: np.ndarray, n: int = 128) -> np.ndarray:
     spec = np.fft.fft2(srgb_to_oklab(small)[..., 0])
     logamp = np.log(np.abs(spec) + 1e-9)
     sr = np.abs(np.fft.ifft2(np.exp(logamp - ndimage.uniform_filter(logamp, 3) + 1j * np.angle(spec)))) ** 2
-    yy, xx = np.mgrid[0:n, 0:n] / n - 0.5
-    m = ndimage.gaussian_filter(sr, n / 40) * np.exp(-(xx ** 2 + yy ** 2) / (2 * 0.3 ** 2))
+    m = ndimage.gaussian_filter(sr, n / 40) * _centre_prior(n)
     return m / m.sum()
 
 
 def cost_map(rgb: np.ndarray, n: int = 128) -> tuple[np.ndarray, np.ndarray]:
     """(focus, detail), each summing to 1 at n x n: what a title must not cover. Focus is saliency; detail is
-    blurred gradient energy of Oklab L (busy texture behind lettering hurts legibility even off the subject)."""
+    blurred gradient energy of Oklab L (busy texture behind lettering hurts legibility). Both carry the centre
+    prior: detail far from the centre (a sword tip, a border of skulls) matters less in an icon."""
     small = np.asarray(Image.fromarray((rgb * 255).astype(np.uint8)).resize((n, n), Image.BOX)) / 255
     lum = srgb_to_oklab(small)[..., 0]
-    grad = ndimage.gaussian_filter(np.hypot(ndimage.sobel(lum, 0), ndimage.sobel(lum, 1)), n / 64)
+    grad = ndimage.gaussian_filter(np.hypot(ndimage.sobel(lum, 0), ndimage.sobel(lum, 1)), n / 64) * _centre_prior(n)
     return saliency(rgb, n), grad / grad.sum()
 
 
@@ -121,29 +126,29 @@ def _resize_rgba(rgba: np.ndarray, w: int, h: int) -> np.ndarray:
 
 
 WIDTHS = tuple(round(0.9 - 0.05 * k, 2) for k in range(11))  # title width as a share of the side, 0.9 .. 0.4
-COVER_BUDGET = 0.12  # most of the cost map (focus + detail) a title may cover when choosing scale
-# Disqualification: the best composite is still made, but judged not appropriate, with the reason.
+# Limits for both selection and verdict. If nothing meets them, the best composite is still made and judged
+# not appropriate, with the reason.
 # Coverage is a density: the share of the map under the title over the title's own area share. 1.0 means the
 # title sits on content exactly as important as the image's average; above it, on what matters most.
 FOCUS_LIMIT = 1.0  # subject density under the title
 DETAIL_LIMIT = 1.0  # detail density under the title: lettering fights the texture
 MIN_WIDTH = 0.5  # narrower than this share of the side and the title is too small to read
 MIN_CONTRAST = 0.08  # mean Oklab lightness difference between the title and the art under it
-SYM_WEIGHT = 0.25  # cost of horizontal asymmetry: offset from centre / half side, added to the covered cost
-MAX_OFFSET = 0.05  # off-centre by more than this share of the side: flagged as breaking symmetry
+MAX_OFFSET = 0.01  # horizontal centring tolerance (share of the side): icons are symmetric; beyond 1% it shows
 
 
 def place(art: np.ndarray, title: np.ndarray, rec: Record, pos: str = "auto", margin: float = 0.04,
           n: int = 128) -> tuple[np.ndarray, dict]:
-    """Composite the title over square art at a computed scale and position. For each width (largest first),
-    the covered cost at every position is one FFT correlation of the cost map with the title's alpha; the first
-    width whose best position covers at most COVER_BUDGET wins, at that position (ties lean to horizontal
-    centre: asymmetry is costed by SYM_WEIGHT). If no width fits the budget, the least-covering (width, position) overall, flagged for review.
-    `pos` top/bottom limits the title to that half. Returns (composite, verdict): the verdict judges the result
-    against the disqualification limits and says why it is not appropriate, if it is not."""
+    """Composite the title over square art at a computed scale and position; return (composite, verdict).
+    Selection and verdict use the same criteria. For each width (largest first), FFT correlation of the title's
+    alpha with the focus and detail maps gives their density under the title at every position (1.0 = as
+    important as the image average). Positions are always centred (within MAX_OFFSET): symmetry is not traded
+    for coverage. A position passes if both densities are within their limits; the largest width with a passing
+    position wins, at its least dense position. If none passes, the least dense centred candidate (from
+    MIN_WIDTH up, if any) is still composited, and the verdict says why it is not appropriate, noting when an
+    off-centre position would have avoided the subject. `pos` top/bottom keeps the title in that half."""
     s = art.shape[0]
     focus, detail = cost_map(art, n)
-    cost = 0.5 * focus + 0.5 * detail
     m = round(margin * n)
     trials = []
     for wf in WIDTHS:
@@ -152,8 +157,10 @@ def place(art: np.ndarray, title: np.ndarray, rec: Record, pos: str = "auto", ma
         if th > n - 2 * m:
             continue
         alpha = _resize_rgba(title, tw, th)[..., 3]
-        cover = signal.fftconvolve(cost, alpha[::-1, ::-1] / alpha.max(), "valid")  # [y, x] = top-left corner
-        ys, xs = np.mgrid[0:cover.shape[0], 0:cover.shape[1]]
+        area = alpha.sum() / n ** 2  # what a uniform map would put under the title
+        dens = {k: signal.fftconvolve(mp, alpha[::-1, ::-1], "valid") / area  # [y, x] = top-left corner
+                for k, mp in (("focus", focus), ("detail", detail))}
+        ys, xs = np.mgrid[0:dens["focus"].shape[0], 0:dens["focus"].shape[1]]
         allowed = (ys >= m) & (ys <= n - th - m) & (xs >= m) & (xs <= n - tw - m)
         if pos == "top":
             allowed &= ys + th / 2 <= n / 2
@@ -161,46 +168,53 @@ def place(art: np.ndarray, title: np.ndarray, rec: Record, pos: str = "auto", ma
             allowed &= ys + th / 2 >= n / 2
         if not allowed.any():
             continue
-        asym = SYM_WEIGHT * np.abs(xs + tw / 2 - n / 2) / (n / 2)  # icons read best centred
-        score = np.where(allowed, cover + asym, np.inf)
-        y, x = np.unravel_index(np.argmin(score), score.shape)
-        trials.append({"width": wf, "cover": round(float(cover[y, x]), 3), "score": round(float(score[y, x]), 3),
-                       "at": [round(float(x) / n, 3), round(float(y) / n, 3)]})
-    fits = [t for t in trials if t["score"] <= COVER_BUDGET]
-    best = fits[0] if fits else min(trials, key=lambda t: t["score"])
+        offset = np.abs(xs + tw / 2 - n / 2) / n
+        clear = (dens["focus"] <= FOCUS_LIMIT) & (dens["detail"] <= DETAIL_LIMIT) & (wf >= MIN_WIDTH)
+        off_ok = allowed & clear & (offset > MAX_OFFSET)  # would pass, but only off-centre
+        allowed &= offset <= MAX_OFFSET + 0.5 / n  # centred, to the map's pixel
+        if not allowed.any():
+            continue
+        score = np.maximum(dens["focus"], dens["detail"])
+        ok = allowed & clear
+        y, x = np.unravel_index(np.argmin(np.where(ok if ok.any() else allowed, score, np.inf)), score.shape)
+        alt = float(offset[off_ok].min()) if off_ok.any() else None
+        trials.append({"width": wf, "pass": bool(ok.any()), "score": round(float(score[y, x]), 3),
+                       "off_centre_alternative": None if alt is None else round(alt, 3),
+                       "focus": round(float(dens["focus"][y, x]), 3), "detail": round(float(dens["detail"][y, x]), 3),
+                       "offset": round(float(offset[y, x]), 3), "at": [round(float(x) / n, 3), round(float(y) / n, 3)]})
+    passing = [t for t in trials if t["pass"]]
+    legible = [t for t in trials if t["width"] >= MIN_WIDTH] or trials
+    best = passing[0] if passing else min(legible, key=lambda t: t["score"])
     tw = round(s * best["width"])
     th = round(tw * title.shape[0] / title.shape[1])
-    x, y = min(round(best["at"][0] * s), s - tw), min(round(best["at"][1] * s), s - th)
+    x, y = (s - tw) // 2, min(round(best["at"][1] * s), s - th)  # candidates are centred: snap exactly
+    best["at"][0], best["offset"] = round(x / s, 3), round(abs(x + tw / 2 - s / 2) / s, 3)
     t = _resize_rgba(title, tw, th)
     out = art.copy()
     under = out[y:y + th, x:x + tw].copy()
     out[y:y + th, x:x + tw] = t[..., :3] * t[..., 3:] + under * (1 - t[..., 3:])
-    # Verdict on the composite actually made.
-    up = lambda mp: np.array(Image.fromarray((mp * mp.size / (s * s)).astype(np.float32), "F").resize((s, s), Image.BILINEAR))
-    area = float(t[..., 3].sum()) / (s * s)  # what a uniform map would put under the title
-    covered = {k: float((up(mp)[y:y + th, x:x + tw] * t[..., 3]).sum()) / area
-               for k, mp in (("focus", focus), ("detail", detail))}  # density: 1 = as important as average
-    solid = t[..., 3] > 0.5
+    solid = t[..., 3] > 0.5  # contrast needs the composite itself, so it is judged here, not in selection
     contrast = float(np.abs(srgb_to_oklab(t[..., :3])[..., 0] - srgb_to_oklab(under)[..., 0])[solid].mean())
     why = []
-    if covered["focus"] > FOCUS_LIMIT:
-        why.append(f"covers the subject: focus under the title is {covered['focus']:.2f}x the image average "
+    if best["focus"] > FOCUS_LIMIT:
+        why.append(f"covers the subject: focus under the title is {best['focus']:.2f}x the image average "
                    f"(limit {FOCUS_LIMIT:.1f}x)")
-    if covered["detail"] > DETAIL_LIMIT:
-        why.append(f"busy backdrop: detail under the title is {covered['detail']:.2f}x the image average "
+    if best["detail"] > DETAIL_LIMIT:
+        why.append(f"busy backdrop: detail under the title is {best['detail']:.2f}x the image average "
                    f"(limit {DETAIL_LIMIT:.1f}x)")
     if best["width"] < MIN_WIDTH:
         why.append(f"only fits at {best['width']:.0%} width (minimum {MIN_WIDTH:.0%}): too small to read")
-    offset = abs(x + tw / 2 - s / 2) / s
-    if offset > MAX_OFFSET:
-        why.append(f"off-centre by {offset:.0%} of the side to avoid the subject (limit {MAX_OFFSET:.0%}): breaks symmetry")
+    alts = [t for t in trials if t["off_centre_alternative"] is not None]
+    if why and alts:
+        a = alts[0]
+        why.append(f"an off-centre placement ({a['off_centre_alternative']:.0%} of the side, {a['width']:.0%} width) "
+                   f"would clear the subject, but breaks symmetry (limit {MAX_OFFSET:.0%})")
     if contrast < MIN_CONTRAST:
         why.append(f"lightness contrast {contrast:.2f} (minimum {MIN_CONTRAST}): title blends into the art")
-    verdict = {"appropriate": not why, "why": why, "focus_covered": round(covered["focus"], 3),
-               "detail_covered": round(covered["detail"], 3), "contrast": round(contrast, 3), "offset": round(offset, 3)}
+    verdict = {"appropriate": not why, "why": why, "focus_covered": best["focus"], "detail_covered": best["detail"],
+               "contrast": round(contrast, 3), "offset": best["offset"]}
     rec.note("title", f"placed at {best['width']:.0%} width, top-left {best['at']}" + ("" if not why else
-             ": not appropriate"), mode=pos, width=best["width"], at=best["at"], budget=COVER_BUDGET,
-             within_budget=bool(fits), verdict=verdict, trials=trials)
+             ": not appropriate"), mode=pos, width=best["width"], at=best["at"], verdict=verdict, trials=trials)
     return out, verdict
 
 

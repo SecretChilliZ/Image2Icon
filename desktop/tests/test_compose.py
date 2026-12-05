@@ -63,15 +63,15 @@ def test_title_avoids_the_subject():
 
 
 def test_unavoidable_subject_gives_composite_and_reason():
-    """A busy subject filling the middle: no legible title misses it. A composite is still made, judged not
-    appropriate, with a reason."""
+    """A busy figure running the full height down the middle: no centred, legible title misses it. A composite
+    is still made, judged not appropriate, with a reason."""
     s = 256
-    yy, xx = np.mgrid[0:s, 0:s] / s - 0.5
     art = np.full((s, s, 3), 0.3)
-    disc = np.hypot(xx, yy) < 0.45
-    art[disc] = np.random.default_rng(4).random((int(disc.sum()), 3))
+    art[:, 64:192] = np.random.default_rng(4).random((s, 128, 3))
     title = np.zeros((40, 120, 4))
     title[..., :3], title[5:35, 5:115, 3] = 0.9, 1.0
-    out, verdict = compose.place(art, title, Record())
+    rec = Record()
+    out, verdict = compose.place(art, title, rec)
     assert out.shape == art.shape and not np.allclose(out, art)
     assert not verdict["appropriate"] and verdict["why"], verdict
+    assert not any(tr["pass"] for tr in rec.entries[-1]["trials"])  # flagged only when no candidate passes
