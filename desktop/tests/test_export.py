@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 from PIL import Image
 from scipy import ndimage
 
@@ -36,6 +37,10 @@ def outlined_title():
     return t
 
 
+needs_rsvg = pytest.mark.skipif(not harness.have_rsvg(), reason="rsvg-convert not installed")
+
+
+@needs_rsvg
 def test_vectorise_finds_regions_and_draws_shadow_as_filter():
     rec = Record()
     t = outlined_title()
@@ -44,6 +49,7 @@ def test_vectorise_finds_regions_and_draws_shadow_as_filter():
     assert "<filter" in v["defs"] and v["score"]["iou"] > 0.9
 
 
+@needs_rsvg
 def test_icon_set_exports_png_ico_svg(tmp_path):
     Image.fromarray((painting() * 255).astype(np.uint8)).save(tmp_path / "art.png")
     Image.fromarray((np.clip(outlined_title(), 0, 1) * 255).astype(np.uint8), "RGBA").save(tmp_path / "title.png")
@@ -65,3 +71,31 @@ def test_icon_set_exports_png_ico_svg(tmp_path):
 def test_title_lines_spec():
     assert iconset._parse_lines("2-3") == ("single", [2, 3])
     assert iconset._parse_lines("1|2-3") == ("split", [[1], [2, 3]])
+
+
+def wordmark(colour, glow=None):
+    """Plain letters on transparency, optionally with a soft coloured glow: titles unlike the test logo."""
+    b = np.zeros((120, 400), bool)
+    for x in range(20, 380, 70):
+        b[30:90, x:x + 45] = True
+        b[45:75, x + 15:x + 30] = False
+    a = ndimage.gaussian_filter(b.astype(float), 0.7)
+    rgb = np.broadcast_to(np.array(colour, float), b.shape + (3,)).copy()
+    if glow is not None:
+        g = 0.6 * ndimage.gaussian_filter(ndimage.binary_dilation(b, iterations=4).astype(float), 3)
+        rgb = (rgb * a[..., None] + np.array(glow) * (g * (1 - a))[..., None]) / np.maximum(a + g * (1 - a), 1e-6)[..., None]
+        a = a + g * (1 - a)
+    return np.dstack([rgb, a])
+
+
+@pytest.mark.parametrize("colour,glow", [((0.0, 0.0, 0.0), None), ((1.0, 1.0, 1.0), None), ((0.95, 0.9, 0.8), (0.2, 0.5, 1.0))])
+def test_any_kind_of_title_runs(tmp_path, colour, glow):
+    """Black, white and glowing wordmarks all make icon sets: letters are found from the data, never from a
+    fixed lightness."""
+    t = wordmark(colour, glow)
+    assert title.body(t).sum() > 0.8 * (t[..., 3] > 0.97).sum() * (0.5 if glow else 1)
+    Image.fromarray((painting() * 255).astype(np.uint8)).save(tmp_path / "art.png")
+    Image.fromarray((np.clip(t, 0, 1) * 255).astype(np.uint8), "RGBA").save(tmp_path / "title.png")
+    s = iconset.run([tmp_path / "art.png"], tmp_path / "title.png", tmp_path / "out", vector=harness.have_rsvg(),
+                    rec=Record())
+    assert s["icons"][0]["verdict"] is not None

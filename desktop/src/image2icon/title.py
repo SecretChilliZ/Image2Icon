@@ -12,7 +12,6 @@ from . import compose
 from .colour import srgb_to_oklab
 from .types import Record
 
-BODY_L = 0.1  # unmixed shadow is black (Oklab L < 0.1); the letters' darkest outline is lighter (measured 0.11+)
 OVERLAP = 0.5  # pieces whose vertical extents overlap by more than this share of the shorter one share a line
 ORPHAN = 0.002  # pieces smaller than this share of all letter pixels are specks: dropped
 STYLE_SIM = 0.5  # lines at least this similar in style (openness, dark ink) read as one phrase: kept together
@@ -21,10 +20,21 @@ WORK_PX = 1024  # recomposition works at most this wide: titles are never drawn 
 
 
 def body(t: np.ndarray) -> np.ndarray:
-    """Letter pixels of a title RGBA (float): opaque and lighter than shadow, small gaps closed, and opaque
-    enclosed areas (dark letters on a plaque) filled; transparent counters stay open."""
-    opaque = t[..., 3] > 0.97
-    b = opaque & (srgb_to_oklab(t[..., :3])[..., 0] > BODY_L)
+    """Letter pixels of a title RGBA (float). Opaque pixels are letters, unless the data shows a soft halo (a
+    shadow or glow) clearly darker than the letters: then opaque pixels of the halo's lightness are halo too,
+    cut midway between the two measured levels. Small gaps closed; opaque enclosed areas (dark letters on a
+    plaque) filled; transparent counters stay open."""
+    a = t[..., 3]
+    opaque = a > 0.97
+    if not opaque.any():
+        opaque = a > 0.5
+    b = opaque
+    soft = (a > 0.05) & ~opaque
+    if opaque.any() and soft.sum() > 0.1 * opaque.sum():
+        lum = srgb_to_oklab(t[..., :3])[..., 0]
+        halo, letters = float(np.median(lum[soft])), float(np.percentile(lum[opaque], 10))
+        if letters > halo + 0.1:
+            b = opaque & (lum > (halo + letters) / 2)
     b = ndimage.binary_closing(np.pad(b, 3), iterations=2)[3:-3, 3:-3]
     return b | (ndimage.binary_fill_holes(b) & opaque)
 
@@ -34,20 +44,27 @@ def centre_on_letters(t: np.ndarray, b: np.ndarray | None = None) -> np.ndarray:
     untouched."""
     b = body(t) if b is None else b
     xs = np.nonzero(b.any(0))[0]
+    if not len(xs):
+        return t
     shift = round((xs[0] + xs[-1] + 1) - t.shape[1])  # letters' centre minus canvas centre, doubled
     pad = ((0, 0), (0, shift), (0, 0)) if shift > 0 else ((0, 0), (-shift, 0), (0, 0))
     return np.pad(t, pad)
 
 
-def shadow_model(t: np.ndarray, b: np.ndarray, q: float = 0.25) -> dict:
+def shadow_model(t: np.ndarray, b: np.ndarray, q: float = 0.25) -> dict | None:
     """The lockup's drop shadow as opacity * blur(shift(grow(letters))), the usual drop-shadow recipe, fitted at
     scale q on the alpha outside the letters: offset dx, dy, blur sigma and spread in title px, opacity, RMS.
-    The spread term halves the error on a real logo (0.043 -> 0.021) against a plain blurred copy."""
+    The spread term halves the error on a real logo (0.043 -> 0.021) against a plain blurred copy. None when
+    there are no letters or no alpha outside them to fit."""
+    if not b.any():
+        return None
     h, w = max(8, round(t.shape[0] * q)), max(8, round(t.shape[1] * q))
     small = lambda m: np.asarray(Image.fromarray(m.astype(np.float32), "F").resize((w, h), Image.BOX))
     letters, alpha = small(b), small(t[..., 3])
     outside = small(~ndimage.binary_dilation(b, iterations=3)) > 0.99
     target, dist = alpha[outside], ndimage.distance_transform_edt(letters < 0.5)
+    if not outside.any() or target.max() < 0.02:
+        return None
 
     def fit(p):
         grown = np.clip(p[3] + 0.5 - dist, 0, 1)
@@ -122,13 +139,13 @@ def style(t: np.ndarray, groups: list[np.ndarray]) -> tuple[list[dict], np.ndarr
     return feats, sim
 
 
-def part(t: np.ndarray, sel: np.ndarray, m: dict) -> np.ndarray:
+def part(t: np.ndarray, sel: np.ndarray, m: dict | None) -> np.ndarray:
     """One recomposed part as tight RGBA: the letters in `sel` with their own anti-aliased rim, the old shadow
     stripped, a fresh shadow drawn from the model, centred on its letters."""
-    pad = int(np.ceil(max(abs(m["dx"]), abs(m["dy"])) + m["spread"] + 3 * m["sigma"])) + 2
+    pad = 2 if m is None else int(np.ceil(max(abs(m["dx"]), abs(m["dy"])) + m["spread"] + 3 * m["sigma"])) + 2
     t, sel = np.pad(t, ((pad, pad), (pad, pad), (0, 0))), np.pad(sel, pad)
     ab = letters_alpha(t, body(t), m) * (ndimage.distance_transform_edt(~sel) <= 1.5)  # the old shadow unmixed out
-    a = ab + (1 - ab) * _shadow(sel, m)
+    a = ab if m is None else ab + (1 - ab) * _shadow(sel, m)
     rgb = t[..., :3] * (ab / np.maximum(a, 1e-6))[..., None]  # the shadow is black
     ys, xs = np.nonzero(a > 0.02)
     box = np.s_[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
@@ -156,7 +173,7 @@ def candidates(t: np.ndarray, rec: Record) -> list[dict] | None:
     rec.note("recompose", "line styles", lines=feats, similarity=np.round(sim, 2).tolist(),
              alike=[[i + 1, j + 1] for i, j in alike])
     m = shadow_model(t, b)
-    rec.note("recompose", "shadow model fitted on the lockup", **m)
+    rec.note("recompose", "shadow model fitted on the lockup" if m else "no shadow to model", **(m or {}))
     width = lambda g: float(np.ptp(np.nonzero(g.any(0))[0]) + 1)
     full = width(b)
     cache: dict[tuple, np.ndarray] = {}
@@ -315,6 +332,9 @@ def vectorise(t: np.ndarray, m: dict | None, rec: Record, uid: str = "t", tol: f
     from . import contour, harness, paint, svg, symmetry
     h, w = t.shape[:2]
     b = body(t)
+    if not b.any():
+        rec.note("vector", "no letters to vectorise")
+        return {"defs": "", "body": "", "w": w, "h": h}
     lab = srgb_to_oklab(t[..., :3])
     cents = _clusters(lab[b], rec)
     near = np.argmin(((lab[..., None, :] - cents[None, None]) ** 2).sum(-1), -1)
