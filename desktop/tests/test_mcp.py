@@ -4,12 +4,12 @@ import os
 import sys
 from pathlib import Path
 
-import anyio
 import numpy as np
 import pytest
 from PIL import Image
 
 mcp = pytest.importorskip("mcp")
+import anyio  # noqa: E402  (arrives with mcp)
 from mcp import ClientSession, StdioServerParameters  # noqa: E402
 from mcp.client.stdio import stdio_client  # noqa: E402
 
