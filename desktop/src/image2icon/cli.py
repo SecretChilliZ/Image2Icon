@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from . import contour, harness, paint, segment, svg, symmetry
+from . import compose, contour, harness, paint, segment, svg, symmetry
 from .types import Record
 
 
@@ -44,7 +44,7 @@ def convert_file(path, tol: float = 0.5, use_symmetry: bool = True, rec: Record 
         return [{"svg": convert(rgba, tol, use_symmetry, rec), "ref": rgba, "src": None, "bg": None}]
     lossy = str(path).lower().endswith(segment.LOSSY)
     rgb = rgba[..., :3] / 255
-    bg = segment.background(rgb, rec)
+    bg, _ = segment.background(rgb, rec)
     alpha, fg = segment.soft_alpha(rgb, bg, lossy, rec)
     results = []
     for k, region in enumerate(segment.subjects(alpha, rec)):
@@ -80,6 +80,59 @@ def _convert(args) -> int:
     return 0
 
 
+def _title(path, rec: Record) -> np.ndarray:
+    """Title as tight RGBA float: real transparency is used as is, otherwise it is cut out of its background."""
+    rgba = _load(path) / 255
+    if rgba[..., 3].min() > 0.98:
+        return compose.cutout(rgba[..., :3], rec)
+    ys, xs = np.nonzero(rgba[..., 3] > 0.02)
+    return rgba[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
+
+
+def _icon(args) -> int:
+    rec = Record(echo=args.verbose)
+    out = Path(args.output or "icons")
+    out.mkdir(parents=True, exist_ok=True)
+    title = _title(args.title, rec) if args.title else None
+    if title is not None:
+        Image.fromarray(np.round(title * 255).astype(np.uint8), "RGBA").save(out / "title.png")
+        rec.note("title", f"titled sizes >= {args.title_min_size}px; smaller sizes stay plain (letters too small)")
+    rows = []
+    for path in args.images:
+        rgb = _load(path)[..., :3] / 255
+        boxes = compose.art_boxes(rgb, rec)
+        if boxes is None:
+            print(f"skip {path}: subject on a background, not full-bleed art (use convert)", file=sys.stderr)
+            continue
+        for k, (x0, y0, x1, y1) in enumerate(boxes):
+            name = Path(path).stem + (f"_{k + 1}" if len(boxes) > 1 else "")
+            rec.note("icon", name, box=[x0, y0, x1, y1])
+            art = compose.square(rgb[y0:y1, x0:x1], rec)
+            m = min(compose.SIZES[0], art.shape[0])
+            art = np.asarray(compose.to_png(art, m)) / 255
+            variants, flagged = {"plain": art}, set()
+            if title is not None:
+                variants["titled"], verdict = compose.place(art, title, rec, args.title_pos)
+                if not verdict["appropriate"]:
+                    flagged.add("titled")
+                    print(f"{name} titled: made, but not appropriate: " + "; ".join(verdict["why"]), file=sys.stderr)
+            for v, img in variants.items():
+                ims = []
+                for size in compose.SIZES:
+                    if size > m or (v == "titled" and size < args.title_min_size):
+                        continue
+                    im = compose.to_png(img, size)
+                    im.save(out / f"{name}_{v}_{size}.png")
+                    ims.append(im)
+                rows.append((f"{name} {v}", [im for im in ims if im.width <= 256], v in flagged))
+    if not rows:
+        raise ValueError("no full-bleed art among the inputs")
+    compose.contact(rows).save(out / "contact.png")
+    rec.save(out / "record.json")
+    print(f"wrote {len(rows)} icon sets, contact.png and record.json to {out}", file=sys.stderr)
+    return 0
+
+
 def _score(args) -> int:
     if not harness.have_rsvg():
         print("error: rsvg-convert not found (apt install librsvg2-bin / brew install librsvg)", file=sys.stderr)
@@ -98,6 +151,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-symmetry", action="store_true")
     p.add_argument("-v", "--verbose", action="store_true", help="print decisions as they are made")
     p.set_defaults(func=_convert)
+    p = sub.add_parser("icon", help="full-bleed art -> square PNG icon sizes, plain and with an optional title")
+    p.add_argument("images", nargs="+")
+    p.add_argument("--title", help="title or logo image (transparent, or on a plain or chroma background)")
+    p.add_argument("--title-pos", choices=["auto", "top", "bottom"], default="auto",
+                   help="auto: anywhere; top/bottom: keep the title in that half")
+    p.add_argument("--title-min-size", type=int, default=128, help="smallest size that gets the title (default 128)")
+    p.add_argument("-o", "--output", help="output folder (default ./icons)")
+    p.add_argument("-v", "--verbose", action="store_true")
+    p.set_defaults(func=_icon)
     p = sub.add_parser("score", help="render an SVG with rsvg and score it against a reference raster")
     p.add_argument("svg")
     p.add_argument("reference")

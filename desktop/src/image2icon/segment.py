@@ -15,9 +15,10 @@ def _ring(a: np.ndarray, w: int = 2) -> np.ndarray:
                            a[:, :w].reshape(-1, a.shape[-1]), a[:, -w:].reshape(-1, a.shape[-1])])
 
 
-def background(rgb: np.ndarray, rec: Record) -> np.ndarray:
-    """Background colour per pixel (H x W x 3, sRGB 0..1). Constant unless a per-row or per-column model fits
-    the border clearly better (richer models always fit a little better, so they must earn it)."""
+def background(rgb: np.ndarray, rec: Record) -> tuple[np.ndarray, float]:
+    """(background colour per pixel (H x W x 3, sRGB 0..1), its border RMS in Oklab). Constant unless a per-row
+    or per-column model fits the border clearly better (richer models always fit a little better, so they must
+    earn it). A high RMS means there is no background: full-bleed art."""
     h, w = rgb.shape[:2]
     const = np.median(_ring(rgb), axis=0)
     models = {"const": np.broadcast_to(const, rgb.shape)}
@@ -33,12 +34,47 @@ def background(rgb: np.ndarray, rec: Record) -> np.ndarray:
             choice = k
     rec.note("segment", f"background {choice}", border_rms={k: round(v, 4) for k, v in err.items()},
              colour=[round(float(v), 3) for v in np.asarray(models[choice])[h // 2, w // 2]])
-    return np.asarray(models[choice])
+    return np.asarray(models[choice]), err[choice]
+
+
+def chroma_channel(rgb: np.ndarray) -> int | None:
+    """The dominant channel when the border is a chroma-key screen (one channel well above the others)."""
+    ring = _ring(rgb)
+    dom = int(np.argmax(np.median(ring, 0)))
+    key = ring[:, dom] - np.delete(ring, dom, 1).max(1)
+    return dom if np.percentile(key, 10) > 0.25 else None
+
+
+def _key(rgb: np.ndarray, bg: np.ndarray, dom: int, rec: Record) -> tuple[np.ndarray, np.ndarray]:
+    """Chroma keyer: alpha from how far the dominant channel stands above the others, relative to the local
+    screen (so a vignette does not leak); colour unmixed from the screen, then despilled. Every pixel is keyed on
+    its own, so enclosed screen areas (letter counters) are holes, and a dark drop shadow becomes soft black."""
+    others = [c for c in range(3) if c != dom]
+    k = rgb[..., dom] - rgb[..., others].max(-1)
+    # Screen strength as a smooth quadratic surface fitted to clear-screen pixels: models a radial vignette.
+    h, w = k.shape
+    yy, xx = np.mgrid[0:h, 0:w]
+    terms = lambda x, y: np.stack([np.ones_like(x), x, y, x * x, x * y, y * y], -1)
+    x, y = xx / w - 0.5, yy / h - 0.5
+    screen = k > 0.9 * np.median(_ring(k[..., None]))
+    idx = np.flatnonzero(screen)[:: max(1, int(screen.sum()) // 20000)]
+    coef = np.linalg.lstsq(terms(x.flat[idx], y.flat[idx]), k.flat[idx], rcond=None)[0]
+    kb = np.maximum(terms(x, y) @ coef, 0.1)
+    a = np.clip(1 - k / kb, 0, 1)
+    lo = min(0.2, float(np.percentile(_ring(a[..., None])[_ring(screen[..., None])], 99)))  # screen unevenness
+    a = np.clip((a - lo) / (1 - lo), 0, 1)
+    f = np.clip((rgb - (1 - a[..., None]) * bg) / np.maximum(a, 1e-3)[..., None], 0, 1)
+    f[..., dom] = np.minimum(f[..., dom], f[..., others].max(-1))  # despill
+    rec.note("segment", "chroma-key screen: keyed per pixel, despilled", channel="RGB"[dom], noise=round(lo, 4))
+    return a, f
 
 
 def soft_alpha(rgb: np.ndarray, bg: np.ndarray, lossy: bool, rec: Record) -> tuple[np.ndarray, np.ndarray]:
     """(alpha 0..1, foreground colour per pixel). Edge pixels are unmixed against the background
-    (images are anti-aliased in sRGB): alpha = clip((p - b).(f - b) / |f - b|^2)."""
+    (images are anti-aliased in sRGB): alpha = clip((p - b).(f - b) / |f - b|^2). Chroma screens are keyed."""
+    dom = chroma_channel(rgb)
+    if dom is not None:
+        return _key(rgb, bg, dom, rec)
     lab, lab_bg = srgb_to_oklab(rgb), srgb_to_oklab(bg)
     dist = np.linalg.norm(lab - lab_bg, axis=-1)
     noise = float(np.median(np.abs(_ring(dist[..., None])))) * 1.4826
