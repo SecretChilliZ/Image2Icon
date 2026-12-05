@@ -11,18 +11,6 @@ CI (`.github/workflows/android-build.yml`) runs `gradle generateTemplateIconPack
 
 ## Desktop pipeline (Windows / macOS / Linux)
 
-`desktop/` contains a Python CLI that turns a PNG (or other raster) into a multi-size, light/dark SVG icon:
+`desktop/` is being rebuilt as a geometric vectoriser: sub-pixel contours, primitive fitting (lines, arcs, symmetry, uniform strokes), a small gradient budget, one geometry with light/dark palettes, and hinted small sizes, all checked by an rsvg-based quality harness. No AI in the core.
 
-1. **prepare** – lossless-quality upscale to ≥1024px, optional background removal, alpha cleanup, rotation, centring.
-2. **enhance** *(optional, experimental)* – pluggable providers (`api`: `IMAGE2ICON_API_URL`, `cli`: `IMAGE2ICON_EDIT_CMD` template such as `photocraft ... {input} {output} {prompt}`) for AI edits and tagging; failures are skipped, never fatal.
-3. **variants** – requires ≥1024px; colour-preserving light/dark variants (`--mono` for black/white symbolic glyphs), optional contrast border, `.icon` previews (PNG-encoded, 1024 or 512) and a review gate.
-4. **package** – one `icon.svg` holding 512/256/128/64/32/16 symbols with light/dark switching via `prefers-color-scheme`, plus standalone light/dark SVGs and per-size PNGs.
-5. **finish** – strips metadata, stamps tags, saves to the internal SQLite store (`IMAGE2ICON_HOME`) and/or exports.
-
-Curves are fitted by the external **potrace** binary (required: `apt install potrace` / `brew install potrace`); `--main-subject` cuts out the largest subject (e.g. wordmarks on wallpapers). Verify renders with `rsvg-convert`.
-
-```
-pip install -e desktop
-image2icon run logo.png --remove-bg --export ~/icons      # prompts at the review gate; --yes skips it
-image2icon prepare logo.png --project work && image2icon variants --project work && image2icon review --project work --approve
-```
+The first pipeline (potrace + fitted gradients) and its full dev trail live on the `legacy/desktop-v1` branch.
