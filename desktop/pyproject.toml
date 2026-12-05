@@ -5,12 +5,11 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "image2icon"
 version = "0.1.0"
-description = "Raster image to multi-size, light/dark SVG icon workflow"
+description = "Raster image to designer-quality, light/dark SVG icon by geometry (no AI in the core)"
 requires-python = ">=3.10"
-dependencies = ["pillow>=10", "numpy>=1.24", "scipy>=1.10"]
+dependencies = ["pillow>=10", "numpy>=1.24", "scipy>=1.10", "scikit-image>=0.22", "skia-pathops>=0.8"]
 
 [project.optional-dependencies]
-rembg = ["rembg"]
 test = ["pytest"]
 
 [project.scripts]
@@ -21,3 +20,4 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["src"]
