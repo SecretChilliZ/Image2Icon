@@ -4,20 +4,31 @@ from __future__ import annotations
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFilter
 
 from ..project import MIN_SIZE, Project
 
 
 def remove_background(img: Image.Image, tolerance: int = 24) -> Image.Image:
-    """Flood-fill from the corners, making pixels close to the corner colour transparent."""
+    """Make the border-connected region close to the median border colour transparent.
+
+    Matching is done on a median-filtered copy so noise/JPEG artefacts don't stop the fill.
+    """
     img = img.convert("RGBA")
-    w, h = img.size
+    arr = np.array(img)
+    if arr[..., 3].min() == 0:  # already has transparency
+        return img
+    border = np.concatenate([arr[0], arr[-1], arr[:, 0], arr[:, -1]])[:, :3]
+    bg = np.median(border, axis=0)
+    smooth = np.array(img.convert("RGB").filter(ImageFilter.MedianFilter(5))).astype(np.float32)
+    near = (np.abs(smooth - bg).max(axis=2) <= tolerance).astype(np.uint8) * 255
+    mask = Image.fromarray(near, "L").copy()  # fromarray buffers are read-only; floodfill needs a writable copy
+    w, h = mask.size
     for seed in ((0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)):
-        if img.getpixel(seed)[3] == 0:
-            continue
-        ImageDraw.floodfill(img, seed, (0, 0, 0, 0), thresh=tolerance)
-    return img
+        if mask.getpixel(seed) == 255:
+            ImageDraw.floodfill(mask, seed, 128)
+    arr[np.array(mask) == 128, 3] = 0
+    return Image.fromarray(arr, "RGBA")
 
 
 def clean_alpha(img: Image.Image, threshold: int = 8) -> Image.Image:

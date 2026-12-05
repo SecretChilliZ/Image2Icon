@@ -81,6 +81,39 @@ def test_full_run_packs_all_sizes_and_themes(tmp_path, src, monkeypatch):
     assert db.execute("select count(*) from icons").fetchone()[0] == 1
 
 
+def test_noisy_jpeg_background_is_removed(tmp_path):
+    import random
+
+    random.seed(0)
+    im = Image.new("RGB", (200, 200))
+    px = im.load()
+    for x in range(200):
+        for y in range(200):
+            v = 200 + random.randint(-12, 12)
+            px[x, y] = (v, v, v)
+    ImageDraw.Draw(im).ellipse((50, 50, 150, 150), fill=(200, 30, 30))
+    src = tmp_path / "noisy.jpg"
+    im.save(src, quality=80)
+    out = prepare.prepare(Project(tmp_path / "p"), src, remove_bg=True)
+    assert Image.open(out).getpixel((3, 3))[3] == 0
+
+
+def test_mono_keeps_interior_holes(tmp_path):
+    im = Image.new("RGB", (300, 300), "white")
+    d = ImageDraw.Draw(im)
+    d.ellipse((30, 30, 270, 270), fill="#222")
+    d.ellipse((110, 110, 190, 190), fill="white")
+    src = tmp_path / "ring.png"
+    im.save(src)
+    proj = Project(tmp_path / "p")
+    prepare.prepare(proj, src, remove_bg=True)
+    enhance.enhance(proj, None)
+    variants.build_variants(proj)
+    light = Image.open(proj.path("variant_light.png"))
+    assert light.getpixel((512, 512))[3] == 0
+    assert light.getpixel((512, 120))[3] == 255
+
+
 def test_main_rejects_existing_export(tmp_path, src, monkeypatch):
     monkeypatch.setenv("IMAGE2ICON_HOME", str(tmp_path / "home"))
     args = ["run", str(src), "--project", str(tmp_path / "p"), "--yes", "--export", str(tmp_path)]

@@ -17,8 +17,50 @@ def _mono_alpha(img: Image.Image) -> np.ndarray:
     return 1.0 - lum
 
 
+def _otsu(values: np.ndarray) -> float:
+    hist, edges = np.histogram(values, bins=64, range=(0, 1))
+    p = hist / max(1, hist.sum())
+    centers = (edges[:-1] + edges[1:]) / 2
+    w0 = np.cumsum(p)
+    m0 = np.cumsum(p * centers)
+    mt = m0[-1]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        between = (mt * w0 - m0) ** 2 / (w0 * (1 - w0))
+    return float(centers[np.nanargmax(np.nan_to_num(between))])
+
+
+def _detail_holes(img: Image.Image) -> np.ndarray | None:
+    """Mask of interior detail (e.g. a gear's hole) that contrasts strongly with the main body.
+
+    The majority luminance class of the opaque pixels is the ink; the minority class is a hole.
+    Thin anti-aliasing halos are removed by a morphological opening.
+    """
+    arr = np.array(img.convert("RGBA")).astype(np.float32)
+    opaque = arr[..., 3] > 127
+    if opaque.sum() < 100:
+        return None
+    lum = (0.299 * arr[..., 0] + 0.587 * arr[..., 1] + 0.114 * arr[..., 2]) / 255.0
+    vals = lum[opaque]
+    thr = _otsu(vals)
+    low, high = vals[vals <= thr], vals[vals > thr]
+    if len(low) == 0 or len(high) == 0 or abs(high.mean() - low.mean()) < 0.4:
+        return None
+    hole_is_high = len(low) >= len(high)
+    holes = opaque & ((lum > thr) if hole_is_high else (lum <= thr))
+    m = Image.fromarray((holes * 255).astype(np.uint8), "L")
+    m = m.filter(ImageFilter.MinFilter(9)).filter(ImageFilter.MaxFilter(9))
+    holes = np.array(m) > 127
+    return holes if holes.sum() > 0.01 * opaque.sum() else None
+
+
 def make_mono(img: Image.Image, color: int) -> Image.Image:
-    alpha = (np.clip(_mono_alpha(img), 0, 1) * 255).astype(np.uint8)
+    ink = _mono_alpha(img)
+    holes = _detail_holes(img) if np.array(img.convert("RGBA"))[..., 3].min() < 255 else None
+    if holes is not None:
+        ink = np.where(holes, 0.0, ink)
+    # Smooth ragged edges (JPEG artefacts, upscaling) before tracing.
+    smooth = Image.fromarray((np.clip(ink, 0, 1) * 255).astype(np.uint8), "L").filter(ImageFilter.GaussianBlur(3))
+    alpha = np.where(np.array(smooth) > 127, 255, 0).astype(np.uint8)
     out = np.zeros(alpha.shape + (4,), np.uint8)
     out[..., :3] = color
     out[..., 3] = alpha
