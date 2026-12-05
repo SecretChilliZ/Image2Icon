@@ -39,11 +39,20 @@ class Exporter(private val store: IconStore) {
         val imgs = sizes.map { it.coerceIn(16, 256) }.distinct().sorted()
             .map { it to png(IconProcessor.resize(master, it)) }
         val out = ByteBuffer.allocate(6 + 16 * imgs.size + imgs.sumOf { it.second.size }).order(ByteOrder.LITTLE_ENDIAN)
-        out.putShort(0).putShort(1).putShort(imgs.size.toShort())
+        out.putShort(0.toShort())
+        out.putShort(1.toShort())
+        out.putShort(imgs.size.toShort())
         var offset = 6 + 16 * imgs.size
         for ((s, data) in imgs) {
-            out.put(if (s >= 256) 0 else s.toByte()).put(if (s >= 256) 0 else s.toByte())
-            out.put(0).put(0).putShort(1).putShort(32).putInt(data.size).putInt(offset)
+            val dim: Byte = if (s >= 256) 0 else s.toByte()
+            out.put(dim)
+            out.put(dim)
+            out.put(0.toByte())
+            out.put(0.toByte())
+            out.putShort(1.toShort())
+            out.putShort(32.toShort())
+            out.putInt(data.size)
+            out.putInt(offset)
             offset += data.size
         }
         imgs.forEach { out.put(it.second) }

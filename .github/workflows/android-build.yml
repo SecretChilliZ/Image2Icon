@@ -2,12 +2,17 @@ name: Android Build
 
 on:
   push:
+    paths: ["wip/android/**", ".github/workflows/android-build.yml"]
   pull_request:
+    paths: ["wip/android/**", ".github/workflows/android-build.yml"]
   workflow_dispatch:
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: wip/android
     steps:
       - uses: actions/checkout@v4
 
@@ -28,9 +33,6 @@ jobs:
         with:
           gradle-version: "8.10.2"
 
-      - name: Generate template icon pack APK
-        run: gradle generateTemplateIconPackApk --stacktrace
-
       - name: Build debug APK
         run: gradle :app:assembleDebug --stacktrace
 
@@ -38,5 +40,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: app-debug
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: wip/android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error

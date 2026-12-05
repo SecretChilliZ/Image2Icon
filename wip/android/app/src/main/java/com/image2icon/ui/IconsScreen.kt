@@ -139,11 +139,13 @@ fun IconsScreen(vm: IconViewModel) {
 
     detail?.let { id ->
         val entry = icons.firstOrNull { it.id == id }
-        if (entry == null) detail = null else DetailDialog(
-            vm, entry,
-            onDismiss = { detail = null },
-            onExport = { selected = setOf(id); detail = null; showExport = true }
-        )
+        if (entry != null) {
+            DetailDialog(
+                vm, entry,
+                onDismiss = { detail = null },
+                onExport = { selected = setOf(id); detail = null; showExport = true }
+            )
+        }
     }
     if (showExport) ExportDialog(
         count = exportIds.size,
