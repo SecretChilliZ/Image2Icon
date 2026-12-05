@@ -39,3 +39,20 @@ def test_semicircle_arcs_render_exactly():
     pts = harness.edge_points(alpha)
     radii = np.hypot(*(pts - c).T)
     assert np.abs(radii - r).max() < 0.3  # unguarded writer bulges ~0.76 px
+
+
+def test_off_centre_hole_survives_symmetry():
+    """A symmetric disc passes the global axis test, but its small off-centre hole must stay put and full size."""
+    def disc_with_hole(d, s):
+        d.ellipse([20 * s, 20 * s, 180 * s, 180 * s], fill=255)
+        d.rectangle([125 * s, 60 * s, 135 * s, 70 * s], fill=0)  # small enough to pass the global axis test
+    from image2icon.cli import convert
+    alpha = aa_mask(disc_with_hole)
+    rgba = np.zeros(alpha.shape + (4,), np.uint8)
+    rgba[..., :3] = 80
+    rgba[..., 3] = np.round(alpha * 255)
+    doc = convert(rgba)
+    assert doc.count("M") == 2  # outer loop + hole, no mirrored ghost
+    if harness.have_rsvg():
+        out = harness.render(doc, 200, 200)[..., 3]
+        assert out[65, 130] == 0 and out[65, 70] == 255 and out[135, 130] == 255  # hole kept, not mirrored

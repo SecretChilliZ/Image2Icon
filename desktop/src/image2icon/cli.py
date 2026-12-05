@@ -22,8 +22,7 @@ def convert(rgba: np.ndarray, tol: float = 0.5, use_symmetry: bool = True, rec: 
     axis = symmetry.find_axis(alpha) if use_symmetry else None
     rec.note("symmetry", "axis" if axis else "none",
              **({"axis": axis[0], "at": round(axis[1], 2), "iou": round(axis[2], 4)} if axis else {}))
-    field = (alpha + symmetry.mirror_field(alpha, axis[0], axis[1])) / 2 if axis else alpha
-    loops = contour.loops(field)
+    loops = contour.loops(alpha)  # symmetry is decided per loop, never by blending the image with its mirror
     rec.note("contour", f"{len(loops)} loops")
     segs = symmetry.fit_loops(loops, axis, tol, rec)
     p = paint.fit_paint(rgba[..., :3] / 255, paint.inner_mask(alpha), rec)

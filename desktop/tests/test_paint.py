@@ -34,3 +34,11 @@ def test_linear_plus_radial():
     p = paint.fit_paint(rgb, mask, Record())
     assert p.kind == "linear+radial" and p.rms < 0.03
     assert np.hypot(*(p.centre - [40, 50])) < 12
+
+
+def test_thin_region_gets_its_colour_not_black():
+    alpha = np.zeros((60, 60))
+    alpha[30:33, 5:55] = 1.0  # 3 px stroke: no pixel is 1.5 px inside
+    rgb = np.broadcast_to([0.3, 0.9, 0.5], (60, 60, 3)).copy()
+    p = paint.fit_paint(rgb, paint.inner_mask(alpha), Record())
+    assert p.kind == "flat" and np.allclose(p.colour, [0.3, 0.9, 0.5])

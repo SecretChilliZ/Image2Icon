@@ -104,20 +104,37 @@ def fit_loops(loops: list[np.ndarray], axis_info, tol: float, rec: Record) -> li
     for k, lp in enumerate(loops):
         if out[k] is not None:
             continue
-        res = fit_symmetric_loop(lp, axis, c, tol)
+        ok, stats = mirror_match(lp, lp, axis, c, tol)
+        res = fit_symmetric_loop(lp, axis, c, tol) if ok else None
         if res is not None:
             segs, pts = res
             reg = fit.regularise(segs, tol)
             out[k] = reg if fit.loop_error(pts, reg) <= 1.5 * tol else segs
+            rec.note("symmetry", "loop mirrored", loop=k, **stats)
             continue
         target = cents[k].copy()
         target[ax] = 2 * c - target[ax]
         partner = next((m for m in range(len(loops)) if m != k and out[m] is None
-                        and np.hypot(*(cents[m] - target)) < 2.0), None)
+                        and np.hypot(*(cents[m] - target)) < 2.0
+                        and mirror_match(lp, loops[m], axis, c, tol)[0]), None)
         segs = fit.fit_loop(lp, tol, rec)
         out[k] = segs
         if partner is not None:
             out[partner] = [mirror_seg(q, axis, c) for q in reversed(segs)]
+            rec.note("symmetry", "loop pair mirrored", loops=[k, partner])
         else:
-            rec.note("symmetry", "loop fitted without symmetry", loop=k)
+            rec.note("symmetry", "loop fitted without symmetry", loop=k, **stats)
     return out
+
+
+def mirror_match(a: np.ndarray, b: np.ndarray, axis: str, c: float, tol: float):
+    """Does loop b mirror loop a? Mean distance <= tol and 95th percentile <= 2 tol (max is logged)."""
+    from scipy.spatial import cKDTree
+    pa, pb = fit.resample(a), fit.resample(b)
+    m = pa.copy()
+    ax = 0 if axis == "x" else 1
+    m[:, ax] = 2 * c - m[:, ax]
+    d = cKDTree(pb).query(m)[0]
+    stats = {"mirror_mean": round(float(d.mean()), 3), "mirror_p95": round(float(np.percentile(d, 95)), 3),
+             "mirror_max": round(float(d.max()), 3)}
+    return bool(d.mean() <= tol and np.percentile(d, 95) <= 2 * tol), stats

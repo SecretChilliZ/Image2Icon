@@ -70,11 +70,18 @@ def _fit_overlay(xy, rgb, base, centre, radius):
     f = _falloff(np.hypot(*(xy - centre).T) / radius)
     if f.sum() < 1e-6:
         return None
-    rows = np.zeros((len(f) * 3, 4))
-    for ch in range(3):
-        rows[ch::3, ch] = f
-        rows[ch::3, 3] = -f * base[:, ch]
-    sol, *_ = np.linalg.lstsq(rows, (rgb - base).reshape(-1), rcond=None)
+    # Normal equations of rows [f e_ch, -f base_ch] (one row per pixel and channel), from vector sums.
+    y = rgb - base
+    f2 = f * f
+    ata = np.zeros((4, 4))
+    ata[[0, 1, 2], [0, 1, 2]] = f2.sum()
+    ata[:3, 3] = ata[3, :3] = -(f2[:, None] * base).sum(0)
+    ata[3, 3] = (f2[:, None] * base * base).sum()
+    atb = np.r_[(f[:, None] * y).sum(0), -(f[:, None] * base * y).sum()]
+    try:
+        sol = np.linalg.solve(ata, atb)
+    except np.linalg.LinAlgError:
+        return None
     a = float(sol[3])
     if not 0.02 < a <= 1.0:
         return None
@@ -88,8 +95,12 @@ def _bic(rms, n, p):
 
 
 def fit_paint(rgb: np.ndarray, mask: np.ndarray, rec: Record, max_samples: int = 40000) -> Paint:
-    """Fit the paint for the pixels in `mask` (rgb float 0..1, H x W x 3)."""
+    """Fit the paint for the pixels in `mask` (rgb float 0..1, H x W x 3). Tiny masks get a flat colour."""
     ys, xs = np.nonzero(mask)
+    if len(xs) < 64:  # too thin for a trustworthy gradient (e.g. a 3 px stroke has no inner pixels)
+        colour = rgb[ys, xs].mean(0) if len(xs) else np.zeros(3)
+        rec.note("paint", "flat (region too small for gradients)", pixels=int(len(xs)))
+        return Paint("flat", colour=colour)
     step = max(1, len(xs) // max_samples)
     xy = np.c_[xs, ys][::step] + 0.5  # pixel centres
     px = rgb[ys, xs][::step]
@@ -119,13 +130,13 @@ def fit_paint(rgb: np.ndarray, mask: np.ndarray, rec: Record, max_samples: int =
     if bic < best_bic and best.rms - rms >= MIN_GAIN:
         best, best_bic = _linear_paint(xy, k, th, cols, rms), bic
 
-    if best.kind == "linear" and best.rms > MIN_GAIN:
+    # The overlay search is the slow part: only try it on sizeable regions a linear gradient clearly misses.
+    if best.kind == "linear" and best.rms > 2 * MIN_GAIN and mask.sum() >= 4096:
         # The best lone gradient is not always the best base under an overlay (it may absorb what the overlay
         # should carry), so try bases at several angles and keep the best joint fit.
         rad = None
-        for th_b in sorted({round(float(v) % np.pi, 6) for v in (th, th + np.pi / 2, 0, np.pi / 4, np.pi / 2,
-                                                                  3 * np.pi / 4)}):
-            for kb in sorted({k, 3, 4}):
+        for th_b in sorted({round(float(v) % np.pi, 6) for v in (th, th + np.pi / 2, 0, np.pi / 2)}):
+            for kb in sorted({max(k, 3), 4}):
                 cols_b, model_b = _fit_linear(xy, px, kb, th_b)
                 r = _fit_radial(xy, px, kb, th_b, cols_b, model_b)
                 if r is not None and (rad is None or r[1] < rad[0][1]):
@@ -159,7 +170,7 @@ def _fit_radial(xy, px, k, th, cols, base):
                 o = _fit_overlay(xy[sub], px[sub], base[sub], np.array([cx, cy]), rf * size)
                 if o is None:
                     continue
-                rms = _oklab_rms(px[sub], o[2])
+                rms = float(((px[sub] - o[2]) ** 2).mean())  # cheap sRGB proxy for ranking the grid
                 if best is None or rms < best[0]:
                     best = (rms, np.array([cx, cy]), rf * size, o)
     if best is None:
@@ -178,6 +189,10 @@ def _fit_radial(xy, px, k, th, cols, base):
 
 
 def inner_mask(alpha: np.ndarray, inset: float = 1.5) -> np.ndarray:
-    """Opaque pixels at least `inset` px inside the shape (edge pixels mix with the background)."""
+    """Opaque pixels at least `inset` px inside the shape (edge pixels mix with the background).
+    Thin shapes fall back to all opaque pixels, then to any pixel at least half covered."""
     solid = alpha > 0.9
-    return ndimage.distance_transform_edt(solid) > inset
+    inner = ndimage.distance_transform_edt(solid) > inset
+    if inner.sum() >= 64:
+        return inner
+    return solid if solid.sum() >= 16 else alpha > 0.5
