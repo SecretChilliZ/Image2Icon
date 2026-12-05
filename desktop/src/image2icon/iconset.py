@@ -119,14 +119,15 @@ def run(images: list, title=None, out="icons", title_pos: str = "auto", title_mi
                     msgs.append(f"{name} titled: best compromise made, but not appropriate: " + "; ".join(verdict["why"]))
                     if title_pos == "auto":  # recomposition only when the lockup fails and placement is free
                         cands = titles.candidates(lockup, rec) if cands is None else cands
-                        pool = cands
+                        pool, forced = cands, False
                         if cands and title_lines:
                             kind, lines = _parse_lines(title_lines)
                             pool = [c for c in cands if c["kind"] == kind and c["lines"] == lines]
                             if not pool:
                                 msgs.append(f"{name}: no recomposition with lines {title_lines}; choosing automatically")
                                 pool = cands
-                        rc = titles.recompose(art, pool, rec, budget=verdict["hidden"]) if pool else None
+                            forced = pool is not cands
+                        rc = titles.recompose(art, pool, rec, budget=verdict["hidden"], keep_phrase=not forced) if pool else None
                     if rc is not None:
                         variants["recomposed"] = rc["out"]
                     if rc is not None and rc["verdict"]["appropriate"]:

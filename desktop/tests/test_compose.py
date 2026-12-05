@@ -76,3 +76,19 @@ def test_unavoidable_subject_gives_composite_and_reason():
     assert not verdict["appropriate"] and verdict["why"], verdict
     assert verdict["recommend"] == "plain"
     assert not any(tr["pass"] for tr in rec.entries[-1]["trials"])  # flagged only when no candidate passes
+
+
+def test_smooth_subject_in_a_rare_colour_counts_as_focus():
+    """A small flat yellow disc on a textured blue scene has no structure inside, but its colour is rare: its
+    uniqueness is far above the scene's, and the focus map gives it a larger share with the cue than without."""
+    from image2icon.colour import srgb_to_oklab
+    s = 128
+    yy, xx = np.mgrid[0:s, 0:s] / s - 0.5
+    rng = np.random.default_rng(1)
+    art = np.dstack([0.15 + 0.1 * rng.random((s, s)), 0.25 + 0.1 * rng.random((s, s)), 0.5 + 0.1 * rng.random((s, s))])
+    disc = np.hypot(xx, yy) < 0.15
+    art[disc] = (0.95, 0.75, 0.2)
+    u = compose.uniqueness(srgb_to_oklab(art))
+    assert u[disc].mean() > 5 * u[~disc].mean()
+    share = {c: compose.saliency(art, s, colour=c)[disc].sum() for c in (True, False)}
+    assert share[True] > share[False], share

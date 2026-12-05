@@ -97,6 +97,17 @@ def test_recompose_respects_budget_style_then_scale():
         assert best["out"].shape == art.shape
 
 
+def test_recompose_never_recommends_dropping_part_of_a_phrase():
+    """When every option separates alike lines (one phrase), it may be offered but is not
+    appropriate; naming the lines (keep_phrase=False) is the user's choice and stands."""
+    art = busy_disc_art(r=0.3)
+    _, v = compose.place(art, lockup(), Record())
+    singles = [{**c, "separates": [(1, 2)]} for c in title.candidates(lockup(), Record()) if c["kind"] == "single"]
+    best = title.recompose(art, singles, Record(), budget=v["hidden"])
+    assert not best["verdict"]["appropriate"] and "phrase" in best["verdict"]["why"][0]
+    assert title.recompose(art, singles, Record(), budget=v["hidden"], keep_phrase=False)["verdict"]["appropriate"]
+
+
 def test_simplify_adds_an_outline_for_small_sizes():
     plate = title.candidates(lockup(), Record())[0]["parts"][0]
     s, pad = title.simplify(plate, px_per_out=4.0)

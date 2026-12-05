@@ -233,13 +233,15 @@ def _split(art: np.ndarray, c: dict, parts: list, maps: tuple, budget: float | N
     return v["placements"], v
 
 
-def recompose(art: np.ndarray, cands: list[dict], rec: Record, budget: float | None = None) -> dict:
+def recompose(art: np.ndarray, cands: list[dict], rec: Record, budget: float | None = None,
+              keep_phrase: bool = True) -> dict:
     """Best recomposition for this art. Each candidate must pass placement, hide no more of the image than
     `budget` (what the intact title's compromise hid) and keep its letters at least MIN_WIDTH of the lockup's
     scale. Among passing ones: those that keep alike lines together first (the tool cannot read, so style
     stands in for phrase), then the largest letter scale (legibility per occlusion spent), then the split
     before single lines in reading order. If none passes, the least bad, flagged; several passing options are
-    flagged as a choice."""
+    flagged as a choice. Separating alike lines (dropping or splitting them) breaks a phrase: with keep_phrase
+    such an option can be an alternative but is never judged appropriate."""
     maps, results = compose.cost_map(art), []
     small = lambda t: compose._resize_rgba(t, 512, max(1, round(512 * t.shape[0] / t.shape[1])))
     for c in cands:  # search on small copies; apply_parts draws the full parts
@@ -256,6 +258,10 @@ def recompose(art: np.ndarray, cands: list[dict], rec: Record, budget: float | N
     passing = sorted((r for r in results if r["verdict"]["appropriate"]),
                      key=lambda r: (bool(r["separates"]), -r["verdict"]["scale"], r["rank"]))
     best = passing[0] if passing else min(results, key=lambda r: r["verdict"]["score"])
+    if keep_phrase and best["separates"] and best["verdict"]["appropriate"]:
+        best["verdict"] = {**best["verdict"], "appropriate": False,
+                           "why": ["separates lines that look like one phrase (same style)"]}
+        passing = [r for r in passing if r is not best] + [best]  # still offered, last
     best["out"] = apply_parts(art, best)
     best["alternatives"] = [r["label"] for r in passing if r is not best]
     best["notes"] = [f"separates lines {a} and {b}, which look alike (one phrase?)" for a, b in best["separates"]]

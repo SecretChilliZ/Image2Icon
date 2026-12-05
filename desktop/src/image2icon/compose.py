@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import numpy as np
 from PIL import Image, ImageDraw
-from scipy import ndimage, signal
+from scipy import cluster, ndimage, signal
 
 from . import segment
 from .colour import srgb_to_oklab
@@ -14,6 +14,8 @@ from .types import Record
 SIZES = (1024, 512, 256, 128, 64, 32, 16)
 NO_BG_RMS = 0.08  # border RMS (Oklab) above which there is no background: measured 0.12-0.18 on paintings,
 #                   <= 0.06 on flat or vignetted screens
+UNIQUE_WEIGHT = 0.5  # colour uniqueness against structure (1.0) in the focus map: moderate, so a rare colour
+#                       steers the title off a feature without overriding structure
 
 
 def _runs(ix: np.ndarray) -> list[tuple[int, int]]:
@@ -66,21 +68,40 @@ def _centre_prior(n: int, sigma: float = 0.3) -> np.ndarray:
     return np.exp(-(xx ** 2 + yy ** 2) / (2 * sigma ** 2))
 
 
-def saliency(rgb: np.ndarray, n: int = 128) -> np.ndarray:
-    """Where the subject probably is, as a map summing to 1 at n x n: spectral residual of Oklab L (Hou and
-    Zhang 2007, no learned model) times a centre prior."""
+def saliency(rgb: np.ndarray, n: int = 128, colour: bool = True) -> np.ndarray:
+    """Where the subject probably is, as a map summing to 1 at n x n, times a centre prior. No learned model:
+    spectral residual of Oklab L (Hou and Zhang 2007) finds unexpected structure but misses a large smooth subject;
+    colour uniqueness (UNIQUE_WEIGHT, moderate) adds features whose colour is rare in the image (a yellow visor in
+    a blue scene) even with no texture on them. colour=False keeps only the first cue (the square crop, which was
+    calibrated on it)."""
     small = np.asarray(Image.fromarray((rgb * 255).astype(np.uint8)).resize((n, n), Image.BOX)) / 255
-    spec = np.fft.fft2(srgb_to_oklab(small)[..., 0])
+    lab = srgb_to_oklab(small)
+    spec = np.fft.fft2(lab[..., 0])
     logamp = np.log(np.abs(spec) + 1e-9)
-    sr = np.abs(np.fft.ifft2(np.exp(logamp - ndimage.uniform_filter(logamp, 3) + 1j * np.angle(spec)))) ** 2
-    m = ndimage.gaussian_filter(sr, n / 40) * _centre_prior(n)
+    sr = ndimage.gaussian_filter(np.abs(np.fft.ifft2(np.exp(logamp - ndimage.uniform_filter(logamp, 3)
+                                                             + 1j * np.angle(spec)))) ** 2, n / 40)
+    m = sr / sr.sum()
+    if colour:
+        u = ndimage.gaussian_filter(uniqueness(lab), n / 64)
+        m = m + UNIQUE_WEIGHT * u / max(u.sum(), 1e-12)
+    m = m * _centre_prior(n)
     return m / m.sum()
+
+
+def uniqueness(lab: np.ndarray, k: int = 24) -> np.ndarray:
+    """Per pixel, how rare its colour is: the area-weighted squared Oklab distance from its colour cluster to all
+    the others (global contrast, Perazzi et al. 2012). A colour few pixels share scores high."""
+    pts = lab.reshape(-1, 3)
+    cent, idx = cluster.vq.kmeans2(pts, k, minit="++", seed=0)
+    w = np.bincount(idx, minlength=len(cent)) / len(idx)
+    u = (((cent[:, None] - cent[None]) ** 2).sum(-1) * w[None]).sum(1)
+    return u[idx].reshape(lab.shape[:2])
 
 
 def cost_map(rgb: np.ndarray, n: int = 128) -> tuple[np.ndarray, np.ndarray]:
     """(focus, detail), each summing to 1 at n x n: what a title must not cover. Focus is saliency; detail is
-    blurred gradient energy of Oklab L (busy texture behind lettering hurts legibility). Both carry the centre
-    prior: detail far from the centre (a sword tip, a border of skulls) matters less in an icon."""
+    blurred gradient energy of Oklab L (busy texture behind lettering hurts legibility). Both carry the centre prior: detail far from the centre
+    (a sword tip, a border of skulls) matters less in an icon."""
     small = np.asarray(Image.fromarray((rgb * 255).astype(np.uint8)).resize((n, n), Image.BOX)) / 255
     lum = srgb_to_oklab(small)[..., 0]
     grad = ndimage.gaussian_filter(np.hypot(ndimage.sobel(lum, 0), ndimage.sobel(lum, 1)), n / 64) * _centre_prior(n)
@@ -94,7 +115,7 @@ def square(rgb: np.ndarray, rec: Record) -> np.ndarray:
     side = min(w, h)
     if w == h:
         return rgb
-    sal = saliency(rgb)  # stretched to n x n: profile along the long axis, rescaled below
+    sal = saliency(rgb, colour=False)  # stretched to n x n: profile along the long axis, rescaled below
     prof = sal.sum(0) if w > h else sal.sum(1)
     n, win = len(prof), max(1, round(len(prof) * side / max(w, h)))
     sums = np.convolve(prof, np.ones(win), "valid")
@@ -199,7 +220,7 @@ def place(art: np.ndarray, title: np.ndarray, rec: Record, pos: str = "auto", ma
         allowed &= offset <= MAX_OFFSET + 0.5 / n  # centred, to the map's pixel
         if not allowed.any():
             continue
-        score = np.maximum(dens["focus"], dens["detail"])
+        score = 0.5 * (dens["focus"] + dens["detail"])  # what is hidden; the limits stay separate
         ok = allowed & clear
         y, x = np.unravel_index(np.argmin(np.where(ok if ok.any() else allowed, score, np.inf)), score.shape)
         alt = float(offset[off_ok].min()) if off_ok.any() else None
