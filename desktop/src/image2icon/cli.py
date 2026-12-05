@@ -110,12 +110,13 @@ def _icon(args) -> int:
             art = compose.square(rgb[y0:y1, x0:x1], rec)
             m = min(compose.SIZES[0], art.shape[0])
             art = np.asarray(compose.to_png(art, m)) / 255
-            variants, flagged = {"plain": art}, set()
+            variants, marks = {"plain": art}, {}
             if title is not None:
                 variants["titled"], verdict = compose.place(art, title, rec, args.title_pos)
                 if not verdict["appropriate"]:
-                    flagged.add("titled")
-                    print(f"{name} titled: made, but not appropriate: " + "; ".join(verdict["why"]), file=sys.stderr)
+                    marks = {"titled": "compromise", "plain": "recommended"}
+                    print(f"{name} titled: best compromise made, but not appropriate: " + "; ".join(verdict["why"])
+                          + f". Recommended: {name}_plain (no title).", file=sys.stderr)
             for v, img in variants.items():
                 ims = []
                 for size in compose.SIZES:
@@ -124,7 +125,7 @@ def _icon(args) -> int:
                     im = compose.to_png(img, size)
                     im.save(out / f"{name}_{v}_{size}.png")
                     ims.append(im)
-                rows.append((f"{name} {v}", [im for im in ims if im.width <= 256], v in flagged))
+                rows.append((f"{name} {v}", [im for im in ims if im.width <= 256], marks.get(v)))
     if not rows:
         raise ValueError("no full-bleed art among the inputs")
     compose.contact(rows).save(out / "contact.png")

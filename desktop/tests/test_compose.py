@@ -74,4 +74,5 @@ def test_unavoidable_subject_gives_composite_and_reason():
     out, verdict = compose.place(art, title, rec)
     assert out.shape == art.shape and not np.allclose(out, art)
     assert not verdict["appropriate"] and verdict["why"], verdict
+    assert verdict["recommend"] == "plain"
     assert not any(tr["pass"] for tr in rec.entries[-1]["trials"])  # flagged only when no candidate passes

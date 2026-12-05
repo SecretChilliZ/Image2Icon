@@ -211,7 +211,7 @@ def place(art: np.ndarray, title: np.ndarray, rec: Record, pos: str = "auto", ma
                    f"would clear the subject, but breaks symmetry (limit {MAX_OFFSET:.0%})")
     if contrast < MIN_CONTRAST:
         why.append(f"lightness contrast {contrast:.2f} (minimum {MIN_CONTRAST}): title blends into the art")
-    verdict = {"appropriate": not why, "why": why, "focus_covered": best["focus"], "detail_covered": best["detail"],
+    verdict = {"appropriate": not why, "why": why, "recommend": "titled" if not why else "plain", "focus_covered": best["focus"], "detail_covered": best["detail"],
                "contrast": round(contrast, 3), "offset": best["offset"]}
     rec.note("title", f"placed at {best['width']:.0%} width, top-left {best['at']}" + ("" if not why else
              ": not appropriate"), mode=pos, width=best["width"], at=best["at"], verdict=verdict, trials=trials)
@@ -223,21 +223,25 @@ def to_png(rgb: np.ndarray, size: int) -> Image.Image:
     return im if im.width == size else im.resize((size, size), Image.LANCZOS)
 
 
-def contact(rows: list[tuple[str, list[Image.Image], bool]], bg=(64, 64, 64)) -> Image.Image:
-    """Review sheet: one row per variant, images at their real pixel size, bottom-aligned; rows judged not
-    appropriate get a red frame."""
+MARKS = {"compromise": (230, 40, 40), "recommended": (60, 200, 90)}
+
+
+def contact(rows: list[tuple[str, list[Image.Image], str | None]], bg=(64, 64, 64)) -> Image.Image:
+    """Review sheet: one row per variant, images at their real pixel size, bottom-aligned. A titled row judged
+    not appropriate is framed red (best compromise), the plain row recommended over it green."""
     pad = 12
     width = pad + max(sum(im.width + pad for im in ims) for _, ims, _ in rows)
     height = pad + sum(max(im.height for im in ims) + pad for _, ims, _ in rows)
     sheet = Image.new("RGB", (width, height), bg)
     y = pad
     draw = ImageDraw.Draw(sheet)
-    for _, ims, flagged in rows:
+    for _, ims, mark in rows:
         hmax, x = max(im.height for im in ims), pad
         for im in ims:
             sheet.paste(im.convert("RGB"), (x, y + hmax - im.height))
-            if flagged:
-                draw.rectangle([x - 4, y + hmax - im.height - 4, x + im.width + 3, y + hmax + 3], outline=(230, 40, 40), width=3)
+            if mark:
+                draw.rectangle([x - 4, y + hmax - im.height - 4, x + im.width + 3, y + hmax + 3], outline=MARKS[mark],
+                               width=3)
             x += im.width + pad
         y += hmax + pad
     return sheet
