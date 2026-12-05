@@ -20,7 +20,9 @@ mcp = FastMCP("image2icon", instructions=(
     "Turn images into icons. Start with analyse: 'art' images (paintings, scenes, framed panels) go to make_icons; "
     "a subject on a plain or chroma background goes to convert_to_svg, or serves as the title of make_icons. "
     "make_icons returns each icon's recommendation with reasons, and any choice left open (alternatives): look "
-    "at the contact sheet, then rerun with title_lines to take another option. Use view to inspect any output."))
+    "at the contact sheet, then rerun with title_lines to take another option. If the title sits in the wrong "
+    "place, say where: title_pos 'top' or 'bottom' is followed and recommended, with any concerns reported. "
+    "Use view to inspect any output."))
 
 LINES = re.compile(r"^\d+(-\d+)?(\|\d+(-\d+)?)?$")
 
@@ -56,7 +58,8 @@ def make_icons(images: list[str], out_dir: str, title: str | None = None, title_
                title_min_size: int = 128, title_lines: str | None = None, vector: bool = True) -> list:
     """Make icon sets from full-bleed art: PNG sizes 1024..16 (finished per size), a recommended and a plain
     .ico, and SVGs (art raster inside, title vector). With a title, it is placed where it covers the least
-    subject and detail, centred; judged; recomposed from its lines if the intact title fails. Returns a JSON
+    subject and detail, centred; judged; recomposed from its lines if the intact title fails (title_pos auto
+    only; 'top' or 'bottom' places it there as asked). Returns a JSON
     summary (recommendation, reasons, open choices, files) and the contact sheet (red = compromise, green =
     recommended). title_pos: auto, top or bottom. title_lines: '1', '2-3' or a split '1|2-3' to force a
     recomposition."""

@@ -115,19 +115,21 @@ def run(images: list, title=None, out="icons", title_pos: str = "auto", title_mi
                 variants["titled"], verdict = compose.place(art, lockup, rec, title_pos)
                 if verdict["appropriate"]:
                     rec_variant = "titled"
+                elif title_pos != "auto":  # the caller said where: that stands, and the concerns are reported
+                    rec_variant = "titled"
+                    msgs.append(f"{name} titled at the {title_pos}, as asked. Concerns: " + "; ".join(verdict["why"]))
                 else:
                     msgs.append(f"{name} titled: best compromise made, but not appropriate: " + "; ".join(verdict["why"]))
-                    if title_pos == "auto":  # recomposition only when the lockup fails and placement is free
-                        cands = titles.candidates(lockup, rec) if cands is None else cands
-                        pool, forced = cands, False
-                        if cands and title_lines:
-                            kind, lines = _parse_lines(title_lines)
-                            pool = [c for c in cands if c["kind"] == kind and c["lines"] == lines]
-                            if not pool:
-                                msgs.append(f"{name}: no recomposition with lines {title_lines}; choosing automatically")
-                                pool = cands
-                            forced = pool is not cands
-                        rc = titles.recompose(art, pool, rec, budget=verdict["hidden"], keep_phrase=not forced) if pool else None
+                    cands = titles.candidates(lockup, rec) if cands is None else cands
+                    pool, forced = cands, False
+                    if cands and title_lines:
+                        kind, lines = _parse_lines(title_lines)
+                        pool = [c for c in cands if c["kind"] == kind and c["lines"] == lines]
+                        if not pool:
+                            msgs.append(f"{name}: no recomposition with lines {title_lines}; choosing automatically")
+                            pool = cands
+                        forced = pool is not cands
+                    rc = titles.recompose(art, pool, rec, budget=verdict["hidden"], keep_phrase=not forced) if pool else None
                     if rc is not None:
                         variants["recomposed"] = rc["out"]
                     if rc is not None and rc["verdict"]["appropriate"]:

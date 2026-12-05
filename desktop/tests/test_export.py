@@ -1,6 +1,6 @@
 import numpy as np
 import pytest
-from PIL import Image
+from PIL import Image, ImageDraw
 from scipy import ndimage
 
 from image2icon import finish, harness, iconset, title
@@ -99,3 +99,18 @@ def test_any_kind_of_title_runs(tmp_path, colour, glow):
     s = iconset.run([tmp_path / "art.png"], tmp_path / "title.png", tmp_path / "out", vector=harness.have_rsvg(),
                     rec=Record())
     assert s["icons"][0]["verdict"] is not None
+
+
+def test_a_stated_title_position_is_followed_and_recommended(tmp_path):
+    """A busy lower half on a smooth ground: a title forced to the bottom fails the checks, but a stated position
+    is the caller's decision, so it is recommended with the concerns reported."""
+    art = np.full((256, 256, 3), 90, np.uint8)
+    art[128:] = np.random.default_rng(3).integers(0, 256, (128, 256, 3), np.uint8)
+    Image.fromarray(art).save(tmp_path / "art.png")
+    t = Image.new("RGB", (400, 140), (0, 255, 0))
+    ImageDraw.Draw(t).rectangle((30, 30, 370, 110), fill=(250, 250, 250), outline=(20, 20, 20), width=8)
+    t.save(tmp_path / "title.png")
+    got = iconset.run([tmp_path / "art.png"], tmp_path / "title.png", tmp_path / "out", title_pos="bottom", vector=False)
+    icon = got["icons"][0]
+    assert not icon["verdict"]["appropriate"] and icon["recommended"] == "titled" and icon["recomposition"] is None
+    assert icon["verdict"]["at"][1] >= 0.3 and any("as asked" in m for m in got["messages"])
