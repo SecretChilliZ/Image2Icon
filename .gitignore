@@ -4,9 +4,10 @@ local.properties
 .idea/
 *.iml
 .kotlin/
-app/src/main/assets/template_iconpack.apk
-app/src/main/assets/pack_signing_key.pk8
-app/src/main/assets/pack_signing_cert.der
+wip/android/app/src/main/assets/template_iconpack.apk
+wip/android/app/src/main/assets/pack_signing_key.pk8
+wip/android/app/src/main/assets/pack_signing_cert.der
 __pycache__/
 *.egg-info/
 .pytest_cache/
+.plans/

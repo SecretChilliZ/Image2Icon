@@ -8,6 +8,8 @@ from image2icon import harness
 
 SAMPLES = Path(__file__).resolve().parents[1] / "samples"
 needs_rsvg = pytest.mark.skipif(not harness.have_rsvg(), reason="rsvg-convert not installed")
+needs_reference = pytest.mark.skipif(not (SAMPLES / "reference" / "antigravity").is_dir(),
+                                     reason="third-party benchmark art is not published with the repo")
 
 
 def test_count_path():
@@ -41,8 +43,9 @@ def test_score_identical_square():
 
 
 @needs_rsvg
+@needs_reference
 def test_reference_benchmark_reproduces():
-    """M0 acceptance: the user-supplied benchmark SVG against its own PNG."""
+    """M0 acceptance: a benchmark SVG against its own PNG."""
     ref_dir = SAMPLES / "reference" / "antigravity"
     ref = np.array(Image.open(ref_dir / "antigravity-gradient-1000x1000.png").convert("RGBA"))
     s = harness.score((ref_dir / "antigravity-gradient-vector.svg").read_bytes(), ref)
@@ -51,8 +54,9 @@ def test_reference_benchmark_reproduces():
 
 
 @needs_rsvg
+@needs_reference
 def test_m1_beats_reference_benchmark():
-    """M1 acceptance: converting the benchmark PNG beats the user-supplied reference SVG."""
+    """M1 acceptance: converting the benchmark PNG beats the reference SVG."""
     from image2icon.cli import convert
     ref = np.array(Image.open(SAMPLES / "reference" / "antigravity" / "antigravity-gradient-1000x1000.png").convert("RGBA"))
     s = harness.score(convert(ref), ref)
