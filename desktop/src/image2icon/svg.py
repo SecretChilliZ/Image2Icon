@@ -35,6 +35,33 @@ def path_d(loops: list[list[Seg]]) -> str:
     return "".join(out)
 
 
+def hexc(rgb) -> str:
+    v = np.clip(np.round(np.asarray(rgb, float) * 255), 0, 255).astype(int)
+    return "#%02x%02x%02x" % tuple(v[:3])
+
+
+def shape(d: str, paint, uid: str, width: int, height: int) -> tuple[str, str]:
+    """(defs, body) for one painted shape. Linear + radial uses a clip path around two rects, so the edge is
+    anti-aliased once."""
+    if paint.kind == "flat":
+        return "", f'<path fill="{hexc(paint.colour)}" fill-rule="evenodd" d="{d}"/>'
+    stops = "".join(f'<stop offset="{fmt(t)}" stop-color="{hexc(c)}"/>' for t, c in paint.stops)
+    defs = (f'<linearGradient id="{uid}l" gradientUnits="userSpaceOnUse" x1="{fmt(paint.p1[0])}" '
+            f'y1="{fmt(paint.p1[1])}" x2="{fmt(paint.p2[0])}" y2="{fmt(paint.p2[1])}">{stops}</linearGradient>')
+    if paint.kind == "linear":
+        return defs, f'<path fill="url(#{uid}l)" fill-rule="evenodd" d="{d}"/>'
+    from .paint import FALLOFF_F, FALLOFF_S
+    col = hexc(paint.overlay)  # every stop keeps the overlay RGB, so fading never tints toward black
+    rstops = "".join(f'<stop offset="{fmt(s)}" stop-color="{col}" stop-opacity="{f * paint.alpha:.3f}"/>'
+                     for s, f in zip(FALLOFF_S, FALLOFF_F))
+    defs += (f'<radialGradient id="{uid}r" gradientUnits="userSpaceOnUse" cx="{fmt(paint.centre[0])}" '
+             f'cy="{fmt(paint.centre[1])}" r="{fmt(paint.radius)}">{rstops}</radialGradient>'
+             f'<clipPath id="{uid}c"><path fill-rule="evenodd" clip-rule="evenodd" d="{d}"/></clipPath>')
+    body = (f'<g clip-path="url(#{uid}c)"><rect width="{width}" height="{height}" fill="url(#{uid}l)"/>'
+            f'<rect width="{width}" height="{height}" fill="url(#{uid}r)"/></g>')
+    return defs, body
+
+
 def document(body: str, width: int, height: int, defs: str = "") -> str:
     return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
             f'viewBox="0 0 {width} {height}">' + (f"<defs>{defs}</defs>" if defs else "") + body + "</svg>")

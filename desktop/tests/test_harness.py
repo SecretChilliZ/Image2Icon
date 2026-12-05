@@ -48,3 +48,12 @@ def test_reference_benchmark_reproduces():
     s = harness.score((ref_dir / "antigravity-gradient-vector.svg").read_bytes(), ref)
     assert s["iou"] > 0.995 and s["boundary_p95"] < 0.5
     assert (s["paths"], s["cubics"], s["gradients"], s["bytes"]) == (1, 71, 1, 7462)
+
+
+@needs_rsvg
+def test_m1_beats_reference_benchmark():
+    """M1 acceptance: converting the benchmark PNG beats the user-supplied reference SVG."""
+    from image2icon.cli import convert
+    ref = np.array(Image.open(SAMPLES / "reference" / "antigravity" / "antigravity-gradient-1000x1000.png").convert("RGBA"))
+    s = harness.score(convert(ref), ref)
+    assert s["iou"] >= 0.99 and s["segments"] <= 36 and s["bytes"] < 7462 and s["de_mean"] < 0.1589
