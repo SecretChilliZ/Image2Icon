@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from . import compose, contour, harness, paint, segment, svg, symmetry, title as titles
+from . import contour, harness, iconset, paint, segment, svg, symmetry
 from .types import Record
 
 
@@ -80,79 +80,20 @@ def _convert(args) -> int:
     return 0
 
 
-def _title(path, rec: Record) -> np.ndarray:
-    """Title as tight RGBA float: real transparency is used as is, otherwise it is cut out of its background."""
-    rgba = _load(path) / 255
-    if rgba[..., 3].min() > 0.98:
-        return compose.cutout(rgba[..., :3], rec)
-    ys, xs = np.nonzero(rgba[..., 3] > 0.02)
-    return rgba[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
-
-
 def _icon(args) -> int:
-    rec = Record(echo=args.verbose)
-    out = Path(args.output or "icons")
-    out.mkdir(parents=True, exist_ok=True)
-    title = _title(args.title, rec) if args.title else None
-    if title is not None:
-        Image.fromarray(np.round(title * 255).astype(np.uint8), "RGBA").save(out / "title.png")
-        rec.note("title", f"titled sizes >= {args.title_min_size}px; smaller sizes stay plain (letters too small)")
-        title = titles.centre_on_letters(title)  # transparent padding only: the shadow's offset must not shift it
-    cands, rows = None, []
+    summary = iconset.run(args.images, args.title, args.output or "icons", args.title_pos, args.title_min_size,
+                          args.title_lines, not args.no_vector, Record(echo=args.verbose))
+    for msg in summary["messages"]:
+        print(msg, file=sys.stderr)
+    print(json.dumps({i["name"]: {"recommended": i["recommended"], "ico": i["files"].get("ico")} for i in summary["icons"]}))
+    print(f"wrote {len(summary['icons'])} icons, {summary['contact']} and {summary['record']}", file=sys.stderr)
+    return 0
+
+
+def _analyse(args) -> int:
     for path in args.images:
-        rgb = _load(path)[..., :3] / 255
-        boxes = compose.art_boxes(rgb, rec)
-        if boxes is None:
-            print(f"skip {path}: subject on a background, not full-bleed art (use convert)", file=sys.stderr)
-            continue
-        for k, (x0, y0, x1, y1) in enumerate(boxes):
-            name = Path(path).stem + (f"_{k + 1}" if len(boxes) > 1 else "")
-            rec.note("icon", name, box=[x0, y0, x1, y1])
-            art = compose.square(rgb[y0:y1, x0:x1], rec)
-            m = min(compose.SIZES[0], art.shape[0])
-            art = np.asarray(compose.to_png(art, m)) / 255
-            variants, marks, rc = {"plain": art}, {}, None
-            if title is not None:
-                variants["titled"], verdict = compose.place(art, title, rec, args.title_pos)
-                if not verdict["appropriate"]:
-                    print(f"{name} titled: best compromise made, but not appropriate: " + "; ".join(verdict["why"]),
-                          file=sys.stderr)
-                    if args.title_pos == "auto":  # recomposition only when the lockup fails and placement is free
-                        cands = titles.candidates(title, rec) if cands is None else cands
-                        rc = titles.recompose(art, cands, rec, budget=verdict["hidden"]) if cands else None
-                    if rc is not None:
-                        variants["recomposed"] = rc["out"]
-                    if rc is not None and rc["verdict"]["appropriate"]:
-                        marks = {"titled": "compromise", "recomposed": "recommended"}
-                        print(f"{name} recomposed: {rc['label']}: letters {rc['verdict']['scale'] / verdict['width']:.1f}x "
-                              f"the size of the intact title's compromise, hiding {rc['verdict']['hidden']:.1%} of the "
-                              f"image (compromise: {verdict['hidden']:.1%})" + "".join(f"; note: {x}" for x in rc["notes"])
-                              + f". Recommended: {name}_recomposed"
-                              + (f" (also passing: {'; '.join(rc['alternatives'])})" if rc["alternatives"] else ""),
-                              file=sys.stderr)
-                    else:
-                        marks = {"titled": "compromise", "recomposed": "compromise", "plain": "recommended"}
-                        print(f"{name}: no title placement is appropriate. Recommended: {name}_plain (no title)",
-                              file=sys.stderr)
-            for v, img in variants.items():
-                ims = []
-                for size in compose.SIZES:
-                    if size > m or (v != "plain" and size < args.title_min_size):
-                        continue
-                    if v == "recomposed" and size < 256:  # recomposed parts get simplified for small sizes
-                        small = np.asarray(compose.to_png(art, size)) / 255
-                        img_s = titles.apply_parts(small, rc, simple=True)
-                        im = compose.to_png(img_s, size)
-                    else:
-                        im = compose.to_png(img, size)
-                    im.save(out / f"{name}_{v}_{size}.png")
-                    ims.append(im)
-                rows.append((f"{name} {v}", [im for im in ims if im.width <= 256], marks.get(v)))
-    if not rows:
-        raise ValueError("no full-bleed art among the inputs")
-    compose.contact(rows).save(out / "contact.png")
-    rec.save(out / "record.json")
-    print(f"wrote {len(rows)} icon sets, contact.png and record.json to {out}", file=sys.stderr)
+        a = iconset.analyse(path)
+        print(json.dumps({k: a[k] for k in ("image", "size", "route", "panels")}))
     return 0
 
 
@@ -174,15 +115,20 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-symmetry", action="store_true")
     p.add_argument("-v", "--verbose", action="store_true", help="print decisions as they are made")
     p.set_defaults(func=_convert)
-    p = sub.add_parser("icon", help="full-bleed art -> square PNG icon sizes, plain and with an optional title")
+    p = sub.add_parser("icon", help="full-bleed art -> icons (PNG sizes, .ico, .svg), plain and with an optional title")
     p.add_argument("images", nargs="+")
     p.add_argument("--title", help="title or logo image (transparent, or on a plain or chroma background)")
     p.add_argument("--title-pos", choices=["auto", "top", "bottom"], default="auto",
                    help="auto: anywhere; top/bottom: keep the title in that half")
     p.add_argument("--title-min-size", type=int, default=128, help="smallest size that gets the title (default 128)")
+    p.add_argument("--title-lines", help="when the title is recomposed, use these lines: '1', '2-3', or a split '1|2-3'")
+    p.add_argument("--no-vector", action="store_true", help="skip SVG export (vectorising a title takes seconds)")
     p.add_argument("-o", "--output", help="output folder (default ./icons)")
     p.add_argument("-v", "--verbose", action="store_true")
     p.set_defaults(func=_icon)
+    p = sub.add_parser("analyse", help="say how images would be treated (art panels, or subject on a background)")
+    p.add_argument("images", nargs="+")
+    p.set_defaults(func=_analyse)
     p = sub.add_parser("score", help="render an SVG with rsvg and score it against a reference raster")
     p.add_argument("svg")
     p.add_argument("reference")

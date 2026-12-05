@@ -64,9 +64,22 @@ def shadow_model(t: np.ndarray, b: np.ndarray, q: float = 0.25) -> dict:
             "rms": round(float(np.sqrt(np.square(res).mean())), 4)}
 
 
+def _grown(b: np.ndarray, m: dict) -> np.ndarray:
+    return np.clip(m["spread"] + 0.5 - ndimage.distance_transform_edt(~b), 0, 1).astype(np.float32)
+
+
 def _shadow(b: np.ndarray, m: dict) -> np.ndarray:
-    grown = np.clip(m["spread"] + 0.5 - ndimage.distance_transform_edt(~b), 0, 1).astype(np.float32)
-    return m["opacity"] * ndimage.gaussian_filter(ndimage.shift(grown, (m["dy"], m["dx"]), order=1), m["sigma"])
+    return m["opacity"] * ndimage.gaussian_filter(ndimage.shift(_grown(b, m), (m["dy"], m["dx"]), order=1), m["sigma"])
+
+
+def letters_alpha(t: np.ndarray, b: np.ndarray, m: dict | None) -> np.ndarray:
+    """The letters' own alpha near their edge: the drop shadow unmixed out of the observed alpha
+    (a = ab + (1 - ab) * S), so edges carry no shadow; zero beyond 1.5 px of the letters."""
+    a = t[..., 3]
+    if m is not None:
+        S = _shadow(b, m)
+        a = np.clip((a - S) / np.maximum(1 - S, 1e-3), 0, 1)
+    return a * (ndimage.distance_transform_edt(~b) <= 1.5)
 
 
 def lines(b: np.ndarray, rec: Record) -> list[np.ndarray]:
@@ -114,7 +127,7 @@ def part(t: np.ndarray, sel: np.ndarray, m: dict) -> np.ndarray:
     stripped, a fresh shadow drawn from the model, centred on its letters."""
     pad = int(np.ceil(max(abs(m["dx"]), abs(m["dy"])) + m["spread"] + 3 * m["sigma"])) + 2
     t, sel = np.pad(t, ((pad, pad), (pad, pad), (0, 0))), np.pad(sel, pad)
-    ab = t[..., 3] * (ndimage.distance_transform_edt(~sel) <= 1.5)
+    ab = letters_alpha(t, body(t), m) * (ndimage.distance_transform_edt(~sel) <= 1.5)  # the old shadow unmixed out
     a = ab + (1 - ab) * _shadow(sel, m)
     rgb = t[..., :3] * (ab / np.maximum(a, 1e-6))[..., None]  # the shadow is black
     ys, xs = np.nonzero(a > 0.02)
@@ -161,12 +174,12 @@ def candidates(t: np.ndarray, rec: Record) -> list[dict] | None:
                 ix = tuple(range(i, j))
                 parted = [(a + 1, b + 1) for a, b in alike if (a in ix) != (b in ix)]
                 out.append({"kind": "single", "lines": [k + 1 for k in ix], "parts": [make(ix)], "rel": [rel(ix)],
-                            "separates": parted})
+                            "separates": parted, "shadow": m})
     for k in range(1, n):
         top, bot = tuple(range(k)), tuple(range(k, n))
         parted = [(a + 1, b + 1) for a, b in alike if (a < k) != (b < k)]
         out.append({"kind": "split", "lines": [[i + 1 for i in top], [i + 1 for i in bot]],
-                    "parts": [make(top), make(bot)], "rel": [rel(top), rel(bot)], "separates": parted})
+                    "parts": [make(top), make(bot)], "rel": [rel(top), rel(bot)], "separates": parted, "shadow": m})
     return out
 
 
@@ -267,4 +280,80 @@ def apply_parts(art: np.ndarray, c: dict, simple: bool = False) -> np.ndarray:
             t2, pad = simplify(t, t.shape[1] / (w * s))
             y, w, t = y - pad * w / t.shape[1], w * t2.shape[1] / t.shape[1], t2
         out, _ = compose.apply(out, t, w, y)
+    return out
+
+
+VEC_KMAX = 4  # most colour regions a title is vectorised into
+VEC_NOISE = 0.03  # Oklab RMS within regions below which more regions add nothing
+VEC_GAIN = 0.75  # a further region must cut the within-region RMS to below this share
+SHADOW_FIT = 0.05  # a fitted shadow model with RMS above this is not drawn
+
+
+def _clusters(lab: np.ndarray, rec: Record) -> np.ndarray:
+    """Colour centres for the letters, k chosen by the data: add a region while it cuts the within-region RMS
+    clearly (VEC_GAIN) and the RMS is above noise (VEC_NOISE)."""
+    from scipy.cluster.vq import kmeans2
+    rng = np.random.default_rng(0)
+    pts = lab[rng.choice(len(lab), min(len(lab), 20000), replace=False)]
+    best, rms = pts.mean(0, keepdims=True), float(np.sqrt(((pts - pts.mean(0)) ** 2).sum(1).mean()))
+    for k in range(2, VEC_KMAX + 1):
+        if rms <= VEC_NOISE:
+            break
+        cents, lab_k = kmeans2(pts, k, minit="++", seed=1)
+        r = float(np.sqrt(((pts - cents[lab_k]) ** 2).sum(1).mean()))
+        if r > VEC_GAIN * rms:
+            break
+        best, rms = cents, r
+    rec.note("vector", f"{len(best)} colour region(s) in the title", rms=round(rms, 4))
+    return best
+
+
+def vectorise(t: np.ndarray, m: dict | None, rec: Record, uid: str = "t", tol: float = 0.5) -> dict:
+    """Title RGBA -> vector group in the title's pixel space: {"defs", "body", "w", "h", "score"}. The letters'
+    silhouette is filled with the colour region that dominates its outline; every other region is stacked on top
+    (largest first) with its own fitted paint; the drop shadow becomes an SVG filter if the model fits."""
+    from . import contour, harness, paint, svg, symmetry
+    h, w = t.shape[:2]
+    b = body(t)
+    lab = srgb_to_oklab(t[..., :3])
+    cents = _clusters(lab[b], rec)
+    near = np.argmin(((lab[..., None, :] - cents[None, None]) ** 2).sum(-1), -1)
+    rim = b & ~ndimage.binary_erosion(b, iterations=2)
+    base = int(np.bincount(near[rim], minlength=len(cents)).argmax())
+    fits = m is not None and m["opacity"] > 0.05 and m["rms"] <= SHADOW_FIT
+    sil = letters_alpha(t, b, m if fits else None)  # the letters' own soft edge, shadow unmixed out
+
+    def path(field):
+        loops = contour.loops(field, min_area=9.0)
+        return svg.path_d(symmetry.fit_loops(loops, None, tol, rec)) if loops else ""
+
+    defs, layers = [], []
+    d_sil = path(sil)
+    base_field = ndimage.gaussian_filter(((near == base) & b).astype(float), 1.0)
+    p = paint.fit_paint(t[..., :3], paint.inner_mask(base_field), rec)  # the base region's own colours
+    df, bf = svg.shape(d_sil, p, f"{uid}0", w, h)
+    defs.append(df)
+    layers.append(bf.replace("<path ", f'<path id="{uid}s" ', 1) if bf.startswith("<path") else bf)
+    order = sorted((k for k in range(len(cents)) if k != base), key=lambda k: -int((b & (near == k)).sum()))
+    for i, k in enumerate(order, 1):
+        field = ndimage.gaussian_filter(((near == k) & b).astype(float), 1.0)  # smooth away grain and cracks
+        d = path(field)
+        if d:
+            df, bf = svg.shape(d, paint.fit_paint(t[..., :3], paint.inner_mask(field), rec), f"{uid}{i}", w, h)
+            defs.append(df)
+            layers.append(bf)
+    shadow = ""
+    if fits:  # the grown letters as an exact path (round growth), then blur, offset and opacity as a filter
+        pad = round(abs(m["dx"]) + abs(m["dy"]) + 3 * m["sigma"]) + 2
+        defs.append(f'<filter id="{uid}f" filterUnits="userSpaceOnUse" x="{-pad}" y="{-pad}" width="{w + 2 * pad}" '
+                    f'height="{h + 2 * pad}"><feGaussianBlur in="SourceAlpha" stdDeviation="{m["sigma"]:.2f}"/>'
+                    f'<feOffset dx="{m["dx"]:.2f}" dy="{m["dy"]:.2f}"/>'
+                    f'<feComponentTransfer><feFuncA type="linear" slope="{m["opacity"]:.3f}"/></feComponentTransfer></filter>')
+        shadow = f'<path fill="#000" filter="url(#{uid}f)" fill-rule="evenodd" d="{path(_grown(b, m))}"/>'
+    out = {"defs": "".join(defs), "body": shadow + "".join(layers), "w": w, "h": h}
+    if harness.have_rsvg():
+        ref = np.round(np.clip(t, 0, 1) * 255).astype(np.uint8)
+        s = harness.score(svg.document(out["body"], w, h, out["defs"]), ref)
+        out["score"] = {k: s[k] for k in ("iou", "boundary_p95", "de_mean", "segments", "bytes")}
+        rec.note("vector", "title vectorised", shadow=bool(shadow), **out["score"])
     return out

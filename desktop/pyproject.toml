@@ -11,9 +11,11 @@ dependencies = ["pillow>=10", "numpy>=1.24", "scipy>=1.10", "scikit-image>=0.22"
 
 [project.optional-dependencies]
 test = ["pytest"]
+mcp = ["mcp>=1.2"]  # the MCP server (Kali: python3-mcp)
 
 [project.scripts]
 image2icon = "image2icon.cli:main"
+image2icon-mcp = "image2icon.mcp_server:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
