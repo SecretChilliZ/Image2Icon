@@ -79,7 +79,7 @@ def add_border(img: Image.Image, width: int, color: int) -> Image.Image:
 def build_variants(
     project: Project,
     *,
-    mono: bool = True,
+    mono: bool = False,
     border: int = 0,
     icon_size: int = 1024,
 ) -> dict:

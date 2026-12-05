@@ -15,9 +15,11 @@ CI (`.github/workflows/android-build.yml`) runs `gradle generateTemplateIconPack
 
 1. **prepare** – lossless-quality upscale to ≥1024px, optional background removal, alpha cleanup, rotation, centring.
 2. **enhance** *(optional, experimental)* – pluggable providers (`api`: `IMAGE2ICON_API_URL`, `cli`: `IMAGE2ICON_EDIT_CMD` template such as `photocraft ... {input} {output} {prompt}`) for AI edits and tagging; failures are skipped, never fatal.
-3. **variants** – requires ≥1024px; light/dark (black/white) variants, optional contrast border, `.icon` previews (PNG-encoded, 1024 or 512) and a review gate.
+3. **variants** – requires ≥1024px; colour-preserving light/dark variants (`--mono` for black/white symbolic glyphs), optional contrast border, `.icon` previews (PNG-encoded, 1024 or 512) and a review gate.
 4. **package** – one `icon.svg` holding 512/256/128/64/32/16 symbols with light/dark switching via `prefers-color-scheme`, plus standalone light/dark SVGs and per-size PNGs.
 5. **finish** – strips metadata, stamps tags, saves to the internal SQLite store (`IMAGE2ICON_HOME`) and/or exports.
+
+Curves are fitted by the external **potrace** binary (required: `apt install potrace` / `brew install potrace`); `--main-subject` cuts out the largest subject (e.g. wordmarks on wallpapers). Verify renders with `rsvg-convert`.
 
 ```
 pip install -e desktop

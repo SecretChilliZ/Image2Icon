@@ -7,7 +7,7 @@ name = "image2icon"
 version = "0.1.0"
 description = "Raster image to multi-size, light/dark SVG icon workflow"
 requires-python = ">=3.10"
-dependencies = ["pillow>=10", "numpy>=1.24", "vtracer>=0.6"]
+dependencies = ["pillow>=10", "numpy>=1.24", "scipy>=1.10"]
 
 [project.optional-dependencies]
 rembg = ["rembg"]

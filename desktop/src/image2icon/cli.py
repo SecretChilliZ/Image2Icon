@@ -16,6 +16,7 @@ from .stages import variants as variants_stage
 
 def _add_prepare(p):
     p.add_argument("--remove-bg", action="store_true")
+    p.add_argument("--main-subject", action="store_true", help="keep only the largest foreground cluster (implies --remove-bg)")
     p.add_argument("--tolerance", type=int, default=24)
     p.add_argument("--rotate", type=float, default=0.0)
     p.add_argument("--padding", type=float, default=0.06)
@@ -30,7 +31,7 @@ def _add_enhance(p):
 
 
 def _add_variants(p):
-    p.add_argument("--color", action="store_true", help="keep original colours instead of black/white variants")
+    p.add_argument("--mono", action="store_true", help="black/white symbolic variants instead of keeping colours")
     p.add_argument("--border", type=int, default=0, help="contrast border width in px")
     p.add_argument("--icon-size", type=int, choices=(512, 1024), default=1024)
 
@@ -63,7 +64,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _prepare(a, proj, image):
     prepare_stage.prepare(
-        proj, image, size=a.size, remove_bg=a.remove_bg, tolerance=a.tolerance,
+        proj, image, size=a.size, remove_bg=a.remove_bg, tolerance=a.tolerance, main_subject=a.main_subject,
         rotate=a.rotate, padding=a.padding, align=not a.no_align,
     )
 
@@ -76,7 +77,7 @@ def _enhance(a, proj):
 
 
 def _variants(a, proj):
-    variants_stage.build_variants(proj, mono=not a.color, border=a.border, icon_size=a.icon_size)
+    variants_stage.build_variants(proj, mono=a.mono, border=a.border, icon_size=a.icon_size)
 
 
 def _finish(a, proj, default_name):

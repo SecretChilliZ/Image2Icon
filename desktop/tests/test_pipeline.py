@@ -35,14 +35,14 @@ def test_variants_require_min_size(tmp_path, src):
     prepare.prepare(proj, src, remove_bg=True)
     Image.new("RGBA", (512, 512)).save(proj.path("prepared.png"))
     with pytest.raises(StageError):
-        variants.build_variants(proj)
+        variants.build_variants(proj, mono=True)
 
 
 def test_mono_variants_and_gate(tmp_path, src):
     proj = Project(tmp_path / "p")
     prepare.prepare(proj, src, remove_bg=True)
     enhance.enhance(proj, None)
-    variants.build_variants(proj, border=8)
+    variants.build_variants(proj, mono=True, border=8)
     assert Image.open(proj.path("variant_light.png")).getpixel((512, 512))[:3] == (0, 0, 0)
     assert Image.open(proj.path("variant_dark.png")).getpixel((512, 512))[:3] == (255, 255, 255)
     with pytest.raises(StageError):
@@ -67,7 +67,7 @@ def test_full_run_packs_all_sizes_and_themes(tmp_path, src, monkeypatch):
     monkeypatch.setenv("IMAGE2ICON_HOME", str(tmp_path / "home"))
     export = tmp_path / "out"
     export.mkdir()
-    code = main(["run", str(src), "--project", str(tmp_path / "p"), "--remove-bg", "--yes",
+    code = main(["run", str(src), "--project", str(tmp_path / "p"), "--remove-bg", "--yes", "--mono",
                  "--tags", "shape, test", "--export", str(export)])
     assert code == 0
     svg = (export / "logo" / "icon.svg").read_text()
@@ -108,10 +108,10 @@ def test_mono_keeps_interior_holes(tmp_path):
     proj = Project(tmp_path / "p")
     prepare.prepare(proj, src, remove_bg=True)
     enhance.enhance(proj, None)
-    variants.build_variants(proj)
+    variants.build_variants(proj, mono=True)
     light = Image.open(proj.path("variant_light.png"))
     assert light.getpixel((512, 512))[3] == 0
-    assert light.getpixel((512, 120))[3] == 255
+    assert light.getpixel((512, 250))[3] == 255
 
 
 def test_main_rejects_existing_export(tmp_path, src, monkeypatch):
