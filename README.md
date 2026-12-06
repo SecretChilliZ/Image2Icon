@@ -3,7 +3,7 @@
 Give it a painting and a logo. It looks for the quietest place the title can live, argues with itself about
 whether that place is good enough, and hands back an icon set with its reasons written down.
 
-> **Work in progress.** It works, it has rough edges, and it is paused while the algorithms get a hard look.
+> **Work in progress.** The desktop algorithms need more evaluation; the Android icon library is under development.
 
 ## Why this exists
 
@@ -42,6 +42,16 @@ outside, which turns out to be a pleasant way to use it; It smoothens the unsmoo
 - Thresholds and pass/fail gating allows objective suggestion and self critique.
 
 - In the SVG icons the painted art is embedded as a raster for feasible scaling and the title is true vector for sharp readability (If a title composition was done)
+
+### Android
+
+The Android app maintains a searchable, tagged icon library. It imports PNG, ICO, SVG and icons from compatible
+installed packs, and exports PNG, ICO, SVG and WebP. Appearance can follow the system or use light, dark or AMOLED
+black, with Material You colors as a separate setting.
+
+Imported icons can be applied to individual Nova Launcher shortcuts through its gallery picker. Import and shortcut
+selection have been exercised with Whicons and Nova on an Android 15 emulator; automatic whole-pack application is
+not yet supported. See [the Android README](wip/android/README.md) for the workflow, build instructions and limits.
 
 ## Try it
 
@@ -92,14 +102,15 @@ input as possible rather than one lucky sample.
 - [ ] Understand centre structure: the thing in the middle, and everything that grows out of it.
 - [ ] Decide "painting or subject on a backdrop" by actually separating them, not by guessing from the edges.
 - [ ] A scored head to head against the first pipeline across many inputs.
-- [ ] Finish the Android icon pack builder.
+- [ ] Develop whole-pack launcher integration for the Android icon library.
+- [ ] Establish a repeatable signed Android release and expand device and launcher testing.
 
 ## Layout
 
 | Path | What is there |
 | --- | --- |
 | `desktop/` | The geometric pipeline, CLI, MCP server and tests |
-| `wip/android/` | The Android icon pack builder, parked |
+| `wip/android/` | The Android icon library and launcher shortcut picker |
 | `legacy/desktop-v1` branch | The first pipeline (tracing and fitted gradients) |
 
 ## Credits and licence

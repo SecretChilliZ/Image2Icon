@@ -7,7 +7,8 @@ import androidx.lifecycle.viewModelScope
 import com.image2icon.data.IconEntry
 import com.image2icon.data.IconStore
 import com.image2icon.data.Settings
-import com.image2icon.data.ThemeMode
+import com.image2icon.data.Appearance
+import com.image2icon.data.ThemeSettings
 import com.image2icon.domain.ExportFormat
 import com.image2icon.domain.Exporter
 import com.image2icon.domain.IconProcessor
@@ -33,7 +34,7 @@ class IconViewModel(app: Application) : AndroidViewModel(app) {
     val icons: StateFlow<List<IconEntry>> = store.icons
 
     private val _theme = MutableStateFlow(settings.theme)
-    val theme: StateFlow<ThemeMode> = _theme
+    val theme: StateFlow<ThemeSettings> = _theme
 
     private val _status = MutableStateFlow<Status?>(null)
     val status: StateFlow<Status?> = _status
@@ -46,9 +47,17 @@ class IconViewModel(app: Application) : AndroidViewModel(app) {
 
     private var job: Job? = null
 
-    fun setTheme(mode: ThemeMode) {
-        settings.theme = mode
-        _theme.value = mode
+    fun setAppearance(appearance: Appearance) {
+        updateTheme(_theme.value.copy(appearance = appearance))
+    }
+
+    fun setMaterialYou(enabled: Boolean) {
+        updateTheme(_theme.value.copy(materialYou = enabled))
+    }
+
+    private fun updateTheme(theme: ThemeSettings) {
+        settings.theme = theme
+        _theme.value = theme
     }
 
     fun dismissStatus() { _status.value = null }

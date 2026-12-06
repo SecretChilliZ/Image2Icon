@@ -26,6 +26,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -37,6 +38,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 private val thumbs = object : LruCache<String, ImageBitmap>(600) {}
+private val thumbBackground = Color(0xFF757575)
 
 @Composable
 fun StoreThumb(store: IconStore, id: String, modifier: Modifier = Modifier) {
@@ -48,7 +50,9 @@ fun StoreThumb(store: IconStore, id: String, modifier: Modifier = Modifier) {
             }
         }
     }
-    bmp?.let { Image(it, null, modifier, contentScale = ContentScale.Fit) }
+    bmp?.let {
+        Image(it, null, modifier.clip(RoundedCornerShape(8.dp)).background(thumbBackground), contentScale = ContentScale.Fit)
+    }
 }
 
 @Composable
@@ -61,7 +65,9 @@ fun PackThumb(scanner: PackScanner, pkg: String, name: String, modifier: Modifie
             }
         }
     }
-    bmp?.let { Image(it, null, modifier, contentScale = ContentScale.Fit) }
+    bmp?.let {
+        Image(it, null, modifier.clip(RoundedCornerShape(8.dp)).background(thumbBackground), contentScale = ContentScale.Fit)
+    }
 }
 
 /** A grid tile: icon, label, and a check badge when selected. */

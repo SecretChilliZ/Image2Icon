@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">Image2Icon</string>
+    <string name="picker_name">Image2Icon icons</string>
 </resources>

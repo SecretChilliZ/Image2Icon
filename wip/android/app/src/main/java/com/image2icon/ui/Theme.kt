@@ -1,6 +1,9 @@
 package com.image2icon.ui
 
 import android.os.Build
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
@@ -10,11 +13,13 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import com.image2icon.data.ThemeMode
+import com.image2icon.data.Appearance
+import com.image2icon.data.ThemeSettings
 
 private val MonoLight = lightColorScheme(
     primary = Color(0xFF111111), onPrimary = Color.White,
@@ -53,15 +58,33 @@ private val PackShapes = Shapes(
 )
 
 @Composable
-fun Image2IconTheme(mode: ThemeMode, content: @Composable () -> Unit) {
-    val dark = isSystemInDarkTheme()
+fun Image2IconTheme(settings: ThemeSettings, content: @Composable () -> Unit) {
+    val systemDark = isSystemInDarkTheme()
+    val dark = when (settings.appearance) {
+        Appearance.SYSTEM -> systemDark
+        Appearance.LIGHT -> false
+        Appearance.DARK, Appearance.AMOLED -> true
+    }
     val context = LocalContext.current
-    val scheme: ColorScheme = when {
-        mode == ThemeMode.MATERIAL && Build.VERSION.SDK_INT >= 31 ->
+    val base: ColorScheme = when {
+        settings.materialYou && Build.VERSION.SDK_INT >= 31 ->
             if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-        mode == ThemeMode.MATERIAL -> if (dark) darkColorScheme() else lightColorScheme()
+        settings.materialYou -> if (dark) darkColorScheme() else lightColorScheme()
         dark -> MonoDark
         else -> MonoLight
+    }
+    val scheme = if (settings.appearance == Appearance.AMOLED) base.copy(
+        background = Color.Black, surface = Color.Black, surfaceDim = Color.Black,
+        surfaceContainerLowest = Color.Black, surfaceContainerLow = Color.Black,
+        surfaceContainer = Color.Black, surfaceContainerHigh = Color.Black,
+        surfaceContainerHighest = Color.Black
+    ) else base
+    SideEffect {
+        (context as? ComponentActivity)?.let { activity ->
+            val transparent = android.graphics.Color.TRANSPARENT
+            val style = if (dark) SystemBarStyle.dark(transparent) else SystemBarStyle.light(transparent, transparent)
+            activity.enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+        }
     }
     MaterialTheme(colorScheme = scheme, shapes = PackShapes, content = content)
 }

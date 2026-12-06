@@ -65,7 +65,8 @@ class PackScanner(private val context: Context) {
     }
 
     private fun resolve(res: Resources, pkg: String, name: String): Int =
-        res.getIdentifier(name, "drawable", pkg).takeIf { it != 0 } ?: res.getIdentifier(name, "mipmap", pkg)
+        res.getIdentifier("$pkg:drawable/$name", null, null).takeIf { it != 0 }
+            ?: res.getIdentifier("$pkg:mipmap/$name", null, null)
 
     fun render(pkg: String, name: String, size: Int): Bitmap? {
         val res = resources(pkg) ?: return null

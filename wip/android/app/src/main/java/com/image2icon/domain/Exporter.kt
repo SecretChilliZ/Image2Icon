@@ -21,7 +21,7 @@ class Exporter(private val store: IconStore) {
     /** SVG-sourced icons are re-rendered from the vector, so large sizes stay sharp. */
     private fun render(entry: IconEntry, master: Bitmap, size: Int): Bitmap {
         if (entry.hasSvg && size > master.width) {
-            runCatching { return IconProcessor.resize(ImageLoader.renderSvg(store.svgFile(entry.id).readText(), size), size) }
+            return IconProcessor.normalize(ImageLoader.renderSvg(store.svgFile(entry.id).readText(), size), size)
         }
         return IconProcessor.resize(master, size)
     }
